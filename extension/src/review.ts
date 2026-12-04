@@ -19,7 +19,21 @@ export { parseTarget };
 
 export const SCHEME = "review-file";
 
-class Note implements vscode.Comment {
+export type ThreadTarget = vscode.CommentThread | vscode.CommentReply | Note;
+
+function isReply(target: ThreadTarget): target is vscode.CommentReply {
+  return !(target instanceof Note) && "text" in target && "thread" in target;
+}
+
+function threadOf(target: ThreadTarget): vscode.CommentThread {
+  if (target instanceof Note) {
+    if (!target.thread) throw new Error("this comment is not in a thread");
+    return target.thread;
+  }
+  return isReply(target) ? target.thread : target;
+}
+
+export class Note implements vscode.Comment {
   savedBody: string;
   display: string | vscode.MarkdownString;
   mode = vscode.CommentMode.Preview;
@@ -51,7 +65,9 @@ function badge(text: string, background: string): string {
 }
 
 function rich(head: string, body: string, links: (text: string) => string = (t) => t, after = ""): vscode.MarkdownString {
-  const out = new vscode.MarkdownString(`${head}\n\n${links(forComment(body))}${after ? `\n\n${after}` : ""}`);
+  // Only status and label badges go in the head: VS Code shows the author's name above the body.
+  head = head.trim();
+  const out = new vscode.MarkdownString(`${head ? `${head}\n\n` : ""}${links(forComment(body))}${after ? `\n\n${after}` : ""}`);
   out.supportHtml = true;
   out.isTrusted = { enabledCommands: COMMANDS };
   return out;
@@ -114,6 +130,9 @@ export class Review implements vscode.Disposable {
   commit = "";
   repo = "";
   workingTree = false;
+  // The user's own PR with its branch checked out: threads sit on the real files, as edited, while
+  // the PR's sides still come from git, since local edits and fix commits are not on GitHub yet.
+  onBranch = false;
 
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChange = this.changed.event;
@@ -218,7 +237,8 @@ export class Review implements vscode.Disposable {
     const session = force ? await this.session(!this.sessionId()) : this.sessionId() || await this.session();
     if (!session) {
       log("terminal: no opencode session known for this review");
-      if (!force) {
+      // The PR's own session is made with its first question; until then there is none to show.
+      if (!force && !this.own) {
         void vscode.window.showInformationMessage(`Review: which opencode session runs ${this.name}?`, "Choose Session")
           .then((answer) => answer && this.attachTerminal(true));
       }
@@ -307,6 +327,17 @@ export class Review implements vscode.Disposable {
     }
     const local = !!this.target?.local;
     this.workingTree = local || (!!this.commit && (await gitx.head(dir).catch(() => "")) === this.commit);
+    this.onBranch = false;
+    if (this.own) {
+      let branch = "";
+      try {
+        branch = JSON.parse(fs.readFileSync(path.join(this.backend.dir, "pr.json"), "utf-8")).headRefName || "";
+      } catch {
+        // No pr.json: the PR's sides only.
+      }
+      const current = (await gitx.git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim();
+      this.onBranch = !!branch && current === branch;
+    }
     this.commits.clear();
     this.changed.fire();
   }
@@ -360,7 +391,7 @@ export class Review implements vscode.Disposable {
 
   rightUri(filePath: string): vscode.Uri {
     const file = this.file(filePath);
-    if (this.workingTree && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
+    if ((this.workingTree || this.onBranch) && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
     return this.virtual(filePath, "new", "pr");
   }
 
@@ -756,13 +787,25 @@ export class Review implements vscode.Disposable {
     });
   }
 
+  avatar(login: string | undefined): vscode.Uri | undefined {
+    const url = login ? this.github.pr?.avatars?.[login] : undefined;
+    return url ? vscode.Uri.parse(url) : undefined;
+  }
+
   private chatNotes(key: string): Note[] {
+    // Not GitHub comments: their own icons and names, and a label saying they stay in VS Code.
+    const media = (name: string) => vscode.Uri.file(path.join(this.context.extensionPath, "media", name));
+    const status = { queued: "queued for the agent", working: "agent working", answered: undefined };
     return this.chat.messages.filter((message) => message.about === key).map((message) => new Note(
-      rich(message.role === "user" ? badge("YOU ASKED", "#8250df") : badge("AGENT", "#2da44e"), message.text, this.links),
-      { name: message.role === "user" ? "You asked" : "Agent" },
+      rich("", message.text, this.links),
+      message.role === "user"
+        ? { name: message.mode === "commit" ? "Fix and commit (to agent)" : message.mode ? "Fix (to agent)" : "To agent", iconPath: media("to-agent.svg") }
+        : { name: "Agent", iconPath: media("agent.svg") },
       message.role === "user" ? "question" : "answer",
-      undefined,
+      message.role === "user" ? status[message.status || "answered"] : undefined,
       message.time ? new Date(message.time * 1000) : undefined,
+      key,
+      message.text,
     ));
   }
 
@@ -803,7 +846,10 @@ export class Review implements vscode.Disposable {
       const line = thread.line ?? thread.original;
       if (!line || !this.file(thread.path)) continue;
       const start = thread.start ?? line;
-      const key = draft ? draft.id : `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
+      // Questions name the thread itself, so the agent reads what the reviewers said; older ones
+      // were asked about its lines and stay with it.
+      const lineKey = `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
+      const key = draft ? draft.id : `gh:${first.url}`;
       const state = thread.resolved ? " " + badge("RESOLVED", MARK_COLOR.resolved) : thread.outdated ? " " + badge("OUTDATED", "#57606a") : "";
       const fromDraft = new Map([...this.posted].filter(([, p]) => p.url === first.url).map(([n]) => [n, true]));
       const from = fromDraft.size ? ` (was draft ${[...fromDraft.keys()].join(", ")})` : "";
@@ -813,15 +859,20 @@ export class Review implements vscode.Disposable {
         const ours = index === 0 && fromDraft.size > 0;
         const status = comment.pending ? " " + badge("PENDING ON GITHUB", "#bf8700") : ours ? " " + badge("POSTED", MARK_COLOR.addressed) : "";
         return new Note(
-          rich(badge(comment.author, comment.pending ? "#bf8700" : "#57606a") + status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
-          { name: comment.author },
+          rich(status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
+          { name: comment.author, iconPath: this.avatar(comment.author) },
           "github",
           comment.pending ? `pending on GitHub${ours ? from : ""}` : ours ? `posted${from}` : undefined,
           comment.time ? new Date(comment.time) : undefined,
+          comment.url,
         );
       });
       if (draft) notes.push(...this.draftNotes(draft));
-      notes.push(...this.chatNotes(key));
+      const chat = draft ? this.chatNotes(key) : [...this.chatNotes(lineKey), ...this.chatNotes(key)]
+        .sort((a, b) => (a.timestamp?.getTime() || 0) - (b.timestamp?.getTime() || 0));
+      // The talk with the agent in its own thread below, so the GitHub thread holds only GitHub.
+      const apart = vscode.workspace.getConfiguration("review").get<boolean>("agentThread", true);
+      if (!apart) notes.push(...chat);
       const kind: Mark = draft ? (draft.verdict as Mark) : thread.resolved ? "resolved" : "open";
       this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
       want.set(draft ? draft.id : `gh:${first.url}`, {
@@ -835,6 +886,17 @@ export class Review implements vscode.Disposable {
         resolved: thread.resolved,
         notes,
       });
+      if (apart && chat.length) {
+        want.set(`agent:${key}`, {
+          uri: this.rightUri(thread.path),
+          range: new vscode.Range(start - 1, 0, line - 1, 0),
+          label: "Agent",
+          context: `agent:${key}`,
+          canReply: true,
+          expanded: true,
+          notes: chat,
+        });
+      }
     }
     return want;
   }
@@ -934,6 +996,10 @@ export class Review implements vscode.Disposable {
     }
   }
 
+  redraw(): void {
+    this.renderThreads();
+  }
+
   private renderThreads(): void {
     const want = this.desired();
     this.decorate();
@@ -989,6 +1055,7 @@ export class Review implements vscode.Disposable {
       if (value !== thread) continue;
       if (/^c\d+$|^T\d+$/.test(key)) return key;
       if (thread.contextValue?.startsWith("other:")) return thread.contextValue.slice(6);
+      if (thread.contextValue?.startsWith("agent:")) return thread.contextValue.slice(6);
       if (thread.contextValue?.startsWith("new:")) return thread.contextValue.slice(4);
     }
     const filePath = this.pathOf(thread.uri);
@@ -1011,11 +1078,90 @@ export class Review implements vscode.Disposable {
       this.threads.set(`new:${about}:${Date.now()}`, reply.thread);
     }
     this.chat = await this.backend.ask(text, about);
+    await this.asked();
+  }
+
+  private async asked(): Promise<void> {
     this.renderThreads();
     await this.nudge();
     void this.attachTerminal().catch((error) => log(`terminal: ${error.message}`));
     this.pollWhilePending();
     this.changed.fire();
+  }
+
+  // A folder made by "Work on My PR" for the reviewers' threads on the user's own PR.
+  get own(): boolean {
+    return path.basename(this.backend.dir).endsWith("-threads");
+  }
+
+  // The GitHub thread behind an editor thread: one the review does not track, or one of the
+  // user's earlier threads that threads.md tracks.
+  private ghThread(thread: vscode.CommentThread): GhThread | undefined {
+    const about = this.about(thread);
+    const url = about?.startsWith("gh:") ? about.slice(3) : this.threadDraft(thread)?.url;
+    if (!url) return undefined;
+    return (this.github.pr?.threads || []).find((t) => t.comments.length && t.comments[0].url === url);
+  }
+
+  // Sends a reviewer's thread to the agent to address in this window's checkout; text typed in
+  // the reply box goes along as instructions.
+  async fix(target: ThreadTarget, commit = false): Promise<void> {
+    const thread = threadOf(target);
+    const text = isReply(target) ? target.text.trim() : "";
+    const about = this.about(thread);
+    if (!about?.startsWith("gh:")) throw new Error("only a GitHub review thread can be sent to fix");
+    if (!this.repo) throw new Error("no checkout to fix in");
+    this.chat = await this.backend.ask(text, about, commit ? "commit" : "fix", this.repo);
+    await this.asked();
+  }
+
+  // Buttons pass the reply box; context menus pass a thread or one of its comments, and then the
+  // reply is asked for.
+  async replyOnGitHub(target: ThreadTarget, resolve: boolean): Promise<void> {
+    const found = this.ghThread(threadOf(target));
+    if (!found?.id) throw new Error("this thread is not on GitHub");
+    let body = isReply(target) ? target.text.trim() : "";
+    if (!isReply(target)) {
+      const typed = await vscode.window.showInputBox({
+        title: `${resolve ? "Reply and resolve" : "Reply"}: ${found.comments[0].author} on ${found.path}`,
+        prompt: resolve ? "Leave empty to only resolve" : undefined, ignoreFocusOut: true,
+      });
+      if (typed === undefined) return;
+      body = typed.trim();
+    }
+    if (!body && !resolve) return;
+    await this.backend.reply(found.id, body, resolve || undefined);
+    await this.sync(true);
+  }
+
+  async toggleResolveOnGitHub(target: ThreadTarget): Promise<void> {
+    const found = this.ghThread(threadOf(target));
+    if (!found?.id) throw new Error("this thread is not on GitHub");
+    await this.backend.reply(found.id, "", !found.resolved);
+    await this.sync(true);
+  }
+
+  // A comment's own link, or the thread's (its first comment's).
+  link(target: ThreadTarget): string {
+    if (target instanceof Note && /^https:\/\//.test(target.key)) return target.key;
+    const found = this.ghThread(threadOf(target));
+    if (!found) throw new Error("this thread is not on GitHub");
+    return found.comments[0].url;
+  }
+
+  // The agent ends an answer to a fix request with a "### Reply" section for the reviewer.
+  async postAnswer(note: Note): Promise<void> {
+    const thread = note.thread;
+    const found = thread && this.ghThread(thread);
+    if (!found?.id) throw new Error("this answer is not in a GitHub thread");
+    const heading = /^#{1,6}\s*Reply\s*$/im.exec(note.savedBody);
+    const body = (heading ? note.savedBody.slice(heading.index + heading[0].length) : note.savedBody).trim();
+    if (!body) throw new Error("the answer has no reply text");
+    const choice = await vscode.window.showInformationMessage(
+      `Reply to ${found.comments[0].author} on ${found.path}?`, { modal: true, detail: body }, "Post", "Post and Resolve");
+    if (!choice) return;
+    await this.backend.reply(found.id, body, choice === "Post and Resolve");
+    await this.sync(true);
   }
 
   private isManaged(thread: vscode.CommentThread): boolean {
@@ -1057,7 +1203,7 @@ export class Review implements vscode.Disposable {
   private async nudge(): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
     if (config.get<string>("agent") !== "opencode" || this.chat.listening) return;
-    const session = await this.session();
+    const session = await this.session() || (this.own ? await this.newSession() : undefined);
     if (!session) {
       void vscode.window.showWarningMessage("Review: no opencode session chosen; the question waits for a listener.");
       return;
@@ -1066,6 +1212,14 @@ export class Review implements vscode.Disposable {
     const text = `A question is waiting in the VS Code review panel for ${this.backend.dir}. Run\n\n`
       + `python3 -I ${script} --wait ${this.backend.dir} --once --timeout 5\n\nand follow what it prints.`;
     await opencode.prompt(config.get<string>("opencode") || "opencode", session, text);
+  }
+
+  private async newSession(): Promise<string> {
+    const command = vscode.workspace.getConfiguration("review").get<string>("opencode") || "opencode";
+    const id = await opencode.create(command, `PR threads ${this.name}`, this.repo || this.backend.dir);
+    await this.context.globalState.update(`session:${this.backend.dir}`, id);
+    log(`session: created ${id} for ${this.backend.dir}`);
+    return id;
   }
 
   async session(choose = false): Promise<string | undefined> {
@@ -1130,8 +1284,43 @@ export class Review implements vscode.Disposable {
     return this.recordedSession() || this.context.globalState.get<string>(`session:${this.backend.dir}`);
   }
 
+  private recovering = 0;
+
+  // An agent sometimes ends its turn without sending the answer it wrote. Once its session is
+  // idle after taking a question, what it wrote since, up to its next listen or answer, is that
+  // answer, recorded with a note that it was recovered.
+  private async recover(): Promise<void> {
+    const taken = this.chat.messages.filter((m) => m.role === "user" && m.status === "working" && m.claimed);
+    const session = this.sessionId();
+    if (!taken.length || !session) return;
+    const since = Math.min(...taken.map((m) => m.claimed!)) * 1000;
+    const command = vscode.workspace.getConfiguration("review").get<string>("opencode") || "opencode";
+    const all = await opencode.messages(command, session);
+    const last = all[all.length - 1];
+    if (!last || last.type !== "idle" || last.time.created < since) return;
+    const texts: string[] = [];
+    for (const message of all.filter((m) => m.time.created >= since)) {
+      const content = message.content || [];
+      if (content.some((c) => /review_app\.py.* --(wait|answer)/.test(c.state?.input?.command || ""))) break;
+      if (message.type === "assistant") texts.push(...content.filter((c) => c.type === "text" && c.text).map((c) => c.text!.trim()));
+    }
+    if (!texts.length) return;
+    const text = `${texts.join("\n\n")}\n\n_Recovered from the agent session: the agent wrote this but did not send it here._`;
+    await new Promise<void>((resolve, reject) => {
+      const child = cp.execFile("python3", ["-I", scriptPath(), "--answer", this.backend.dir], { timeout: 30000 },
+        (error, _out, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve());
+      child.stdin?.end(text);
+    });
+    log(`recover: answered ${taken.map((m) => m.claimed).length} question(s) from ${session}`);
+    this.schedule();
+  }
+
   private pollWhilePending(): void {
     const pending = this.chat.answering || this.chat.queued > 0;
+    if (this.chat.answering && Date.now() - this.recovering > 10000) {
+      this.recovering = Date.now();
+      void this.recover().catch((error) => log(`recover: ${error.message}`));
+    }
     if (pending && !this.polling) {
       // chat.jsonl is watched too, but a watcher outside the workspace can miss appends.
       this.polling = setInterval(() => this.schedule(), 2000);
@@ -1184,7 +1373,8 @@ export class Review implements vscode.Disposable {
   }
 
   private threadDraft(thread: vscode.CommentThread): ThreadDraft | undefined {
-    const id = thread.contextValue?.startsWith("mine:") ? thread.contextValue.slice(5) : undefined;
+    const id = thread.contextValue?.startsWith("mine:") ? thread.contextValue.slice(5)
+      : thread.contextValue?.startsWith("agent:") && !thread.contextValue.startsWith("agent:gh:") ? thread.contextValue.slice(6) : undefined;
     return this.state?.threads?.items.find((item) => item.id === id);
   }
 
@@ -1260,4 +1450,4 @@ export function resolveHome(value: string): string {
   return value.startsWith("~/") ? path.join(process.env.HOME || "", value.slice(2)) : value;
 }
 
-export { Note };
+

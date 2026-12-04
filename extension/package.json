@@ -68,6 +68,16 @@
             "iTerm2 (macOS)",
             "Terminal.app on macOS; on Linux x-terminal-emulator"
           ]
+        },
+        "review.autoOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the checked-out branch has an open PR with reviews, show its review threads on the files without being asked."
+        },
+        "review.agentThread": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show questions to the agent and its answers in their own \"Agent\" thread below a GitHub thread, instead of inside it."
         }
       }
     },
@@ -165,12 +175,12 @@
       },
       {
         "command": "review.saveReply",
-        "title": "Save Reply Draft"
+        "title": "Save Reply for Posting"
       },
       {
         "command": "review.toggleResolve",
-        "title": "Toggle Resolve",
-        "icon": "$(check)"
+        "title": "Resolve When Posting (Toggle)",
+        "icon": "$(checklist)"
       },
       {
         "command": "review.editComment",
@@ -294,6 +304,57 @@
         "command": "review.openHunk",
         "title": "Open Hunk",
         "category": "Review"
+      },
+      {
+        "command": "review.workOnPr",
+        "title": "Work on My PR's Review Threads...",
+        "category": "Review",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "review.fixThread",
+        "title": "Fix with Agent",
+        "category": "Review",
+        "icon": "$(wrench)"
+      },
+      {
+        "command": "review.replyOnGitHub",
+        "title": "Reply on GitHub",
+        "category": "Review"
+      },
+      {
+        "command": "review.replyAndResolve",
+        "title": "Reply and Resolve",
+        "category": "Review"
+      },
+      {
+        "command": "review.postAnswer",
+        "title": "Post Reply on GitHub...",
+        "category": "Review",
+        "icon": "$(reply)"
+      },
+      {
+        "command": "review.resolveOnGitHub",
+        "title": "Resolve or Unresolve on GitHub",
+        "category": "Review",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "review.copyLink",
+        "title": "Copy Link",
+        "category": "Review",
+        "icon": "$(link)"
+      },
+      {
+        "command": "review.openOnGitHub",
+        "title": "Open on GitHub",
+        "category": "Review",
+        "icon": "$(github)"
+      },
+      {
+        "command": "review.fixAndCommit",
+        "title": "Fix with Agent and Commit",
+        "category": "Review"
       }
     ],
     "menus": {
@@ -342,6 +403,11 @@
           "command": "review.continueReview",
           "when": "view == review.tree && review.open",
           "group": "navigation@0"
+        },
+        {
+          "command": "review.workOnPr",
+          "when": "view == review.tree",
+          "group": "navigation@6"
         }
       ],
       "comments/commentThread/context": [
@@ -359,6 +425,21 @@
           "command": "review.ask",
           "when": "commentController == review",
           "group": "inline@2"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "inline@3"
+        },
+        {
+          "command": "review.replyOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "inline@4"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "inline@5"
         }
       ],
       "comments/commentThread/title": [
@@ -370,6 +451,21 @@
         {
           "command": "review.toggleResolve",
           "when": "commentController == review && commentThread =~ /^mine/",
+          "group": "inline"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "inline"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "inline"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
           "group": "inline"
         }
       ],
@@ -388,6 +484,11 @@
           "command": "review.deleteComment",
           "when": "commentController == review && comment == draft",
           "group": "inline@2"
+        },
+        {
+          "command": "review.postAnswer",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer",
+          "group": "inline@0"
         }
       ],
       "comments/comment/context": [
@@ -490,6 +591,38 @@
         {
           "command": "review.openHunk",
           "when": "false"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "false"
+        },
+        {
+          "command": "review.replyOnGitHub",
+          "when": "false"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "false"
+        },
+        {
+          "command": "review.postAnswer",
+          "when": "false"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "false"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "false"
+        },
+        {
+          "command": "review.openOnGitHub",
+          "when": "false"
+        },
+        {
+          "command": "review.fixAndCommit",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -542,6 +675,122 @@
           "when": "review.open",
           "group": "review@1"
         }
+      ],
+      "comments/commentThread/title/context": [
+        {
+          "command": "review.replyOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.openOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@2"
+        },
+        {
+          "command": "review.fixAndCommit",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        }
+      ],
+      "comments/commentThread/comment/context": [
+        {
+          "command": "review.replyOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.openOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@2"
+        },
+        {
+          "command": "review.postAnswer",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer",
+          "group": "2_agent@2"
+        },
+        {
+          "command": "review.fixAndCommit",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        }
+      ],
+      "commentsView/commentThread/context": [
+        {
+          "command": "review.replyOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.openOnGitHub",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "group": "3_link@2"
+        },
+        {
+          "command": "review.fixAndCommit",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "group": "2_agent@1"
+        }
       ]
     },
     "keybindings": [
@@ -588,5 +837,9 @@
   ],
   "dependencies": {
     "mathjax-full": "3.2.2"
-  }
+  },
+  "enabledApiProposals": [
+    "contribCommentPeekContext",
+    "contribCommentsViewThreadMenus"
+  ]
 }

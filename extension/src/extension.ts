@@ -1,12 +1,14 @@
+import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { Backend } from "./backend";
 import { Verdicts } from "./decorations";
-import { folders, front, headWorktree, openWindow } from "./launch";
+import * as gitx from "./git";
+import { folders, front, headWorktree, openWindow, parseTarget } from "./launch";
 import * as worktree from "./worktree";
 import { Overview } from "./overview";
-import { Note, Review, SCHEME, removeCheckout, resolveHome, scriptPath } from "./review";
+import { Note, Review, SCHEME, ThreadTarget, log, removeCheckout, resolveHome, scriptPath } from "./review";
 import { Tree } from "./tree";
 
 let review: Review | undefined;
@@ -119,7 +121,7 @@ export function activate(context: vscode.ExtensionContext): void {
     agent.show();
   }
 
-  async function open(dir: string): Promise<void> {
+  async function open(dir: string, show = true): Promise<void> {
     const script = scriptPath();
     if (!fs.existsSync(script)) throw new Error(`review_app.py not found at ${script} (setting review.script)`);
     review?.dispose();
@@ -149,7 +151,7 @@ export function activate(context: vscode.ExtensionContext): void {
     tree.refresh();
     updateStatus();
     view.title = `Review ${next.name}`;
-    await next.openAll();
+    if (show) await next.openAll();
   }
 
   context.subscriptions.push(
@@ -173,7 +175,15 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (dir) await open(dir);
     })),
-    vscode.commands.registerCommand("review.refresh", guard(() => current().sync(true))),
+    vscode.commands.registerCommand("review.refresh", guard(async () => {
+      const now = current();
+      if (now.own && now.target && !now.target.local) {
+        await prepare(`${now.target.host === "github.com" ? "" : `${now.target.host}/`}${now.target.slug}#${now.target.number}`, now.backend.dir);
+        await open(now.backend.dir, false);
+        return;
+      }
+      await now.sync(true);
+    })),
     vscode.commands.registerCommand("review.overview", guard(() => { current(); return overview.show(); })),
     vscode.commands.registerCommand("review.allChanges", guard(() => current().openAll())),
     vscode.commands.registerCommand("review.markHunk", guard((key: string, seen: boolean) => current().markSeen([key], seen))),
@@ -267,6 +277,19 @@ export function activate(context: vscode.ExtensionContext): void {
     })),
     vscode.commands.registerCommand("review.postNow", guard((target: Note | { n: string }) =>
       current().postNow(target instanceof Note ? target.key : target.n))),
+    vscode.commands.registerCommand("review.workOnPr", guard(workOnPr)),
+    vscode.commands.registerCommand("review.fixThread", guard((target: ThreadTarget) => current().fix(target))),
+    vscode.commands.registerCommand("review.fixAndCommit", guard((target: ThreadTarget) => current().fix(target, true))),
+    vscode.commands.registerCommand("review.replyOnGitHub", guard((target: ThreadTarget) => current().replyOnGitHub(target, false))),
+    vscode.commands.registerCommand("review.replyAndResolve", guard((target: ThreadTarget) => current().replyOnGitHub(target, true))),
+    vscode.commands.registerCommand("review.resolveOnGitHub", guard((target: ThreadTarget) => current().toggleResolveOnGitHub(target))),
+    vscode.commands.registerCommand("review.copyLink", guard(async (target: ThreadTarget) => {
+      await vscode.env.clipboard.writeText(current().link(target));
+      vscode.window.setStatusBarMessage("Review: link copied", 2000);
+    })),
+    vscode.commands.registerCommand("review.openOnGitHub", guard((target: ThreadTarget) =>
+      vscode.env.openExternal(vscode.Uri.parse(current().link(target))))),
+    vscode.commands.registerCommand("review.postAnswer", guard((note: Note) => current().postAnswer(note))),
     vscode.commands.registerCommand("review.deleteComment", guard((note: Note) => current().deleteDraft(note))),
   );
 
@@ -287,6 +310,132 @@ export function activate(context: vscode.ExtensionContext): void {
     else await openWindow(context, repoHint, dir);
   }
 
+  function run(command: string, args: string[], cwd?: string): Promise<string> {
+    return new Promise((resolve, reject) => cp.execFile(command, args, { cwd, maxBuffer: 16 << 20, timeout: 180000 },
+      (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)));
+  }
+
+  // A PR URL or [host/]owner/repo#N, as review_app.py --pr takes it.
+  function prTarget(text: string): string | undefined {
+    const url = /^https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/.exec(text.trim());
+    if (url) return `${url[1] === "github.com" ? "" : `${url[1]}/`}${url[2]}#${url[3]}`;
+    return parseTarget(text.trim()) ? text.trim() : undefined;
+  }
+
+  // The user's open PRs in this window's repository, or one they name.
+  async function pickPr(): Promise<string | undefined> {
+    const cwd = folders()[0];
+    let mine: { number: number; title: string; url: string; headRefName: string }[] = [];
+    if (cwd) {
+      mine = await run("gh", ["pr", "list", "--author", "@me", "--state", "open", "--limit", "50",
+        "--json", "number,title,url,headRefName"], cwd).then(JSON.parse).catch(() => []);
+    }
+    const other = { label: "$(edit) Enter a PR URL or owner/repo#N...", description: "", url: "" };
+    const picked = await vscode.window.showQuickPick([
+      ...mine.map((pr) => ({ label: `#${pr.number} ${pr.title}`, description: pr.headRefName, url: pr.url })), other,
+    ], { title: "Work on the review threads of your PR", matchOnDescription: true });
+    if (!picked) return undefined;
+    const text = picked.url || await vscode.window.showInputBox({
+      title: "Your PR", prompt: "A PR URL or [host/]owner/repo#N", validateInput: (v) => prTarget(v) ? undefined : "not a PR",
+    });
+    return text ? prTarget(text) : undefined;
+  }
+
+  function threadsDir(target: string): string | undefined {
+    const parsed = parseTarget(target);
+    if (!parsed || parsed.local) return undefined;
+    const root = resolveHome(vscode.workspace.getConfiguration("review").get<string>("root") || "/tmp/review");
+    const host = parsed.host === "github.com" ? "" : `${parsed.host.replace(/[^A-Za-z0-9.-]+/g, "_")}-`;
+    return path.join(root, `${host}${parsed.slug.replace("/", "-")}-${parsed.number}-threads`);
+  }
+
+  function prepare(target: string, dir: string): Promise<string> {
+    return run("python3", ["-I", scriptPath(), "--pr", target, dir]);
+  }
+
+  function close(): void {
+    review?.dispose();
+    review = undefined;
+    tree.review = undefined;
+    tree.refresh();
+    updateStatus();
+    void vscode.commands.executeCommand("setContext", "review.open", false);
+  }
+
+  // Like the GitHub Pull Requests extension: a branch with an open, reviewed PR shows its threads
+  // on its files without being asked. A review the user opened is never replaced.
+  let detecting = Promise.resolve();
+  function detect(): Promise<void> {
+    detecting = detecting.then(async () => {
+      if (!vscode.workspace.getConfiguration("review").get<boolean>("autoOpen", true)) return;
+      if (review && !review.own) return;
+      for (const folder of folders()) {
+        if (!(await gitx.isRepo(folder))) continue;
+        const pr = await run("gh", ["pr", "view", "--json", "url,state,reviews"], folder)
+          .then(JSON.parse).catch(() => undefined) as { url: string; state: string; reviews: unknown[] } | undefined;
+        if (!pr || pr.state !== "OPEN" || !pr.reviews?.length) continue;
+        const target = prTarget(pr.url);
+        const dir = target && threadsDir(target);
+        if (!target || !dir) continue;
+        await prepare(target, dir);
+        await context.workspaceState.update(`repo:${dir}`, folder);
+        log(`detected ${target} on ${folder}`);
+        await open(dir, false);
+        return;
+      }
+      if (review?.own) close();
+    }).catch((error) => log(`detect: ${error instanceof Error ? error.message : String(error)}`));
+    return detecting;
+  }
+
+  // Switching or committing moves HEAD; a second later the branch's PR is looked up again.
+  let timer: NodeJS.Timeout | undefined;
+  async function watchHeads(): Promise<void> {
+    for (const folder of folders()) {
+      const gitDir = (await gitx.git(folder, ["rev-parse", "--absolute-git-dir"]).catch(() => "")).trim();
+      if (!gitDir) continue;
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(gitDir), "HEAD"));
+      const later = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => void detect(), 1000);
+      };
+      watcher.onDidChange(later);
+      watcher.onDidCreate(later);
+      context.subscriptions.push(watcher);
+    }
+  }
+
+  // The reviewers' threads of the user's own PR, to discuss with the agent and have it fix: a
+  // folder like a review's, without comments, opened on a checkout of the PR branch.
+  async function workOnPr(): Promise<void> {
+    const target = await pickPr();
+    const parsed = target && parseTarget(target);
+    if (!target || !parsed) return;
+    const dir = threadsDir(target)!;
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Fetching ${target}` },
+      () => prepare(target, dir));
+    // The user's own checkout of the PR branch, where the fixes belong; otherwise a temporary one.
+    let branch = "";
+    try {
+      branch = JSON.parse(fs.readFileSync(path.join(dir, "pr.json"), "utf-8")).headRefName || "";
+    } catch {
+      // Without pr.json there is no branch to look for.
+    }
+    for (const folder of folders()) {
+      if (!branch || !(await gitx.isRepo(folder)) || !(await gitx.remoteFor(folder, parsed.slug))) continue;
+      if ((await gitx.git(folder, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim() === branch) {
+        await context.workspaceState.update(`repo:${dir}`, folder);
+        await open(dir);
+        return;
+      }
+    }
+    await fromAgent(dir, folders()[0] || "", "");
+  }
+
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration("review.agentThread")) review?.redraw();
+  }));
+
   context.subscriptions.push(vscode.window.registerUriHandler({
     handleUri: (uri) => {
       const query = new URLSearchParams(uri.query);
@@ -301,8 +450,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const made = folders()
     .map((folder) => context.globalState.get<string>(`folderReview:${folder}`))
     .find((dir): dir is string => !!dir && fs.existsSync(dir));
+  void watchHeads();
   const last = made || context.workspaceState.get<string>("lastReview");
-  if (last && fs.existsSync(last)) void open(last).catch(report);
+  if (made) void open(made).catch(report);
+  else {
+    // The branch's own PR first; otherwise the review this window showed last.
+    void detect().then(() => {
+      if (!review && last && fs.existsSync(last) && !path.basename(last).endsWith("-threads")) void open(last).catch(report);
+    });
+  }
 }
 
 export function deactivate(): void {
