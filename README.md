@@ -14,6 +14,12 @@ the PR head:
   warns about the others, and a rewrite by the agent unstages it;
 - no threads resolved on GitHub or dropped in the agent session;
 - the overview, the commits, what changed since your review, files marked viewed on GitHub;
+- GitHub threads marked "done for me" (Ctrl+Alt+D), kept on your machine and never sent to
+  GitHub: they collapse and move to "Done for you", and a new comment by someone else reopens them;
+- an "agent replied" marker on threads and drafts whose last word is the agent's, in the editor,
+  the Comments panel and the sidebar, until you read it: the thread stays on screen for a few
+  seconds, or you open it from the sidebar;
+- the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
   cursor and jumps to the next unseen one, Ctrl+Alt+N jumps);
@@ -94,6 +100,7 @@ is Option, and the buttons show the macOS glyphs; elsewhere they spell out the k
 | Ctrl+Alt+P | Post the draft now |
 | Ctrl+Alt+U, Ctrl+Alt+R | Use the suggested reply, toggle resolving on post |
 | Ctrl+Alt+C, Ctrl+Alt+Shift+C | Reply on GitHub, reply and resolve |
+| Ctrl+Alt+D | Mark the thread done for you only, or undo it |
 | Ctrl+Alt+Shift+R | Resolve on GitHub |
 | Ctrl+Alt+F | Fix with the agent |
 | Ctrl+Alt+Shift+P | Post the agent's answer as a reply |
