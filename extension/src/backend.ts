@@ -27,18 +27,25 @@ export interface State {
 
 export interface GhComment { author: string; body: string; time: string; url: string; pending: boolean }
 export interface GhThread {
-  path: string; line: number | null; start: number | null; original: number | null; side: string;
+  id: string; path: string; line: number | null; start: number | null; original: number | null; side: string;
   resolved: boolean; outdated: boolean; comments: GhComment[];
 }
 export interface GhCommit { sha: string; title: string; body: string; time: string; author: string; additions: number; deletions: number }
 export interface GhConversation { kind: string; author: string; body: string; time: string; url: string; state?: string }
 export interface GitHubState {
   enabled: boolean; error?: string; head?: string;
-  pr?: { commits: GhCommit[]; conversation: GhConversation[]; threads: GhThread[]; truncated: string[]; viewer?: string };
+  pr?: { commits: GhCommit[]; conversation: GhConversation[]; threads: GhThread[]; truncated: string[]; viewer?: string;
+    // Avatar URLs by login, for everyone the page names.
+    avatars?: Record<string, string> };
   seen?: Record<string, { state: string; seen: string | null }>;
 }
 
-export interface ChatMessage { role: "user" | "assistant"; about: string; text: string; time: number }
+export interface ChatMessage {
+  role: "user" | "assistant"; about: string; text: string; time: number;
+  mode?: "fix" | "commit" | null; status?: "answered" | "working" | "queued" | null;
+  // When the agent took the question, in seconds.
+  claimed?: number | null;
+}
 export interface ChatState { messages: ChatMessage[]; listening: boolean; answering: boolean; queued: number }
 
 // review_app.py already parses and writes the review's files, talks to GitHub and keeps the
@@ -142,7 +149,13 @@ export class Backend {
   }
   chat() { return this.call<ChatState>("GET", "/api/chat"); }
   ping() { return this.call<{ ok: boolean }>("GET", "/api/ping"); }
-  ask(text: string, about: string) { return this.call<ChatState>("POST", "/api/chat", { text, about }); }
+  ask(text: string, about: string, mode?: "fix" | "commit", checkout?: string) {
+    return this.call<ChatState>("POST", "/api/chat", { text, about, mode, checkout });
+  }
+  // resolve: true resolves the thread, false reopens it, undefined leaves it.
+  reply(thread: string, body: string, resolve?: boolean) {
+    return this.call<{ url: string | null; resolved: boolean | null }>("POST", "/api/reply", { thread, body, resolve });
+  }
   seen(path: string, viewed: boolean) { return this.call<unknown>("POST", "/api/seen", { path, viewed }); }
   save(change: unknown) { return this.call<State>("POST", "/api/save", change); }
 }
