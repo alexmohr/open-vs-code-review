@@ -1,0 +1,7 @@
+node_modules/
+extension/out/
+extension/python/
+*.vsix
+__pycache__/
+.ruff_cache/
+extension/LICENSE
