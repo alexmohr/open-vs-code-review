@@ -1,0 +1,592 @@
+{
+  "name": "open-vs-code-review",
+  "displayName": "Open VS Code Review",
+  "description": "Read, refine and post an AI agent's code review of a GitHub PR in VS Code, and ask the agent session that wrote it.",
+  "version": "0.1.0",
+  "publisher": "alexmohr",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onUri",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Review",
+      "properties": {
+        "review.script": {
+          "type": "string",
+          "default": "",
+          "description": "A review_app.py to run instead of the one bundled with the extension, such as the review skill's ~/.agents/skills/review/scripts/review_app.py."
+        },
+        "review.root": {
+          "type": "string",
+          "default": "/tmp/review",
+          "description": "Where the review skill keeps its review directories."
+        },
+        "review.agent": {
+          "type": "string",
+          "enum": [
+            "opencode",
+            "listener"
+          ],
+          "default": "opencode",
+          "enumDescriptions": [
+            "Send each question to the opencode session that runs the review.",
+            "Only record questions; the session picks them up with review_app.py --wait."
+          ]
+        },
+        "review.worktreeRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Where temporary checkouts at a PR's head are created and clones are looked for. Empty: next to the clone the review was started in."
+        },
+        "review.opencode": {
+          "type": "string",
+          "default": "opencode",
+          "description": "The opencode command."
+        },
+        "review.openTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a review opens, start its opencode session in a terminal unless a terminal already shows it."
+        },
+        "review.terminal": {
+          "type": "string",
+          "enum": [
+            "kitty",
+            "iterm",
+            "terminal"
+          ],
+          "default": "terminal",
+          "description": "The terminal app for the opencode session; on Linux any terminal command that takes -e.",
+          "enumDescriptions": [
+            "kitty",
+            "iTerm2 (macOS)",
+            "Terminal.app on macOS; on Linux x-terminal-emulator"
+          ]
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "review",
+          "title": "Review",
+          "icon": "$(code-review)"
+        }
+      ]
+    },
+    "views": {
+      "review": [
+        {
+          "id": "review.tree",
+          "name": "Review"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "review.tree",
+        "contents": "No review open.\n[Open Review](command:review.open)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "review.open",
+        "title": "Open Review",
+        "category": "Review",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "review.refresh",
+        "title": "Refresh",
+        "category": "Review",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "review.overview",
+        "title": "Overview",
+        "category": "Review",
+        "icon": "$(preview)"
+      },
+      {
+        "command": "review.allChanges",
+        "title": "Open All Changes",
+        "category": "Review",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "review.chooseSession",
+        "title": "Choose opencode Session",
+        "category": "Review"
+      },
+      {
+        "command": "review.chooseRepo",
+        "title": "Choose Checkout",
+        "category": "Review"
+      },
+      {
+        "command": "review.worktree",
+        "title": "Check Out the Head Temporarily",
+        "category": "Review"
+      },
+      {
+        "command": "review.post",
+        "title": "Post Review",
+        "category": "Review",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "review.openDiff",
+        "title": "Open Diff",
+        "category": "Review"
+      },
+      {
+        "command": "review.openCommit",
+        "title": "Open Commit",
+        "category": "Review"
+      },
+      {
+        "command": "review.openThread",
+        "title": "Go to Comment",
+        "category": "Review"
+      },
+      {
+        "command": "review.addComment",
+        "title": "Add Draft Comment"
+      },
+      {
+        "command": "review.ask",
+        "title": "Ask Agent"
+      },
+      {
+        "command": "review.saveReply",
+        "title": "Save Reply Draft"
+      },
+      {
+        "command": "review.toggleResolve",
+        "title": "Toggle Resolve",
+        "icon": "$(check)"
+      },
+      {
+        "command": "review.editComment",
+        "title": "Edit",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "review.deleteComment",
+        "title": "Delete",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "review.saveComment",
+        "title": "Save"
+      },
+      {
+        "command": "review.cancelEdit",
+        "title": "Cancel"
+      },
+      {
+        "command": "review.useSuggestion",
+        "title": "Use Suggested Reply",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "review.openDelta",
+        "title": "Changes Since Viewed",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "review.openBlob",
+        "title": "Open File at Commit"
+      },
+      {
+        "command": "review.openRange",
+        "title": "Open Changes Between Commits"
+      },
+      {
+        "command": "review.openDiscussion",
+        "title": "Open Review Thread"
+      },
+      {
+        "command": "review.openTerminal",
+        "title": "Open Agent Terminal",
+        "category": "Review",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "review.postNow",
+        "title": "Post Now",
+        "icon": "$(send)"
+      },
+      {
+        "command": "review.cleanUp",
+        "title": "Clean Up",
+        "category": "Review",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "review.cleanUpAll",
+        "title": "Clean Up Checkouts...",
+        "category": "Review"
+      },
+      {
+        "command": "review.sinceReview",
+        "title": "Changes Since Your Review",
+        "category": "Review",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "review.markHunkAndNext",
+        "title": "Mark Hunk Seen and Go to Next Unseen",
+        "category": "Review",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "review.nextUnseenHunk",
+        "title": "Next Unseen Hunk",
+        "category": "Review",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "review.continueReview",
+        "title": "Continue Reviewing (Next Unseen Hunk)",
+        "category": "Review",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "review.nextUnseenSince",
+        "title": "Next Unseen Change Since Your Review",
+        "category": "Review",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "review.markFileSeen",
+        "title": "Mark All Hunks Seen",
+        "category": "Review",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "review.markFileUnseen",
+        "title": "Mark All Hunks Unseen",
+        "category": "Review"
+      },
+      {
+        "command": "review.markHunk",
+        "title": "Mark Hunk",
+        "category": "Review"
+      },
+      {
+        "command": "review.openStandard",
+        "title": "Open Cited Standard",
+        "category": "Review"
+      },
+      {
+        "command": "review.toggleHunkAtLine",
+        "title": "Toggle Hunk Seen",
+        "category": "Review"
+      },
+      {
+        "command": "review.openHunk",
+        "title": "Open Hunk",
+        "category": "Review"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "review.overview",
+          "when": "view == review.tree && review.open",
+          "group": "navigation@1"
+        },
+        {
+          "command": "review.allChanges",
+          "when": "view == review.tree && review.open",
+          "group": "navigation@2"
+        },
+        {
+          "command": "review.post",
+          "when": "view == review.tree && review.canPost",
+          "group": "navigation@3"
+        },
+        {
+          "command": "review.openTerminal",
+          "when": "view == review.tree && review.open",
+          "group": "navigation@3"
+        },
+        {
+          "command": "review.refresh",
+          "when": "view == review.tree && review.open",
+          "group": "navigation@4"
+        },
+        {
+          "command": "review.open",
+          "when": "view == review.tree",
+          "group": "navigation@5"
+        },
+        {
+          "command": "review.cleanUp",
+          "when": "view == review.tree && review.open",
+          "group": "2_cleanup@1"
+        },
+        {
+          "command": "review.cleanUpAll",
+          "when": "view == review.tree",
+          "group": "2_cleanup@2"
+        },
+        {
+          "command": "review.continueReview",
+          "when": "view == review.tree && review.open",
+          "group": "navigation@0"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "review.addComment",
+          "when": "commentController == review && (!commentThread || commentThread =~ /^new/)",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.saveReply",
+          "when": "commentController == review && commentThread =~ /^mine/",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.ask",
+          "when": "commentController == review",
+          "group": "inline@2"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "review.useSuggestion",
+          "when": "commentController == review && commentThread =~ /^mine/",
+          "group": "inline"
+        },
+        {
+          "command": "review.toggleResolve",
+          "when": "commentController == review && commentThread =~ /^mine/",
+          "group": "inline"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "review.postNow",
+          "when": "commentController == review && comment == draft",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.editComment",
+          "when": "commentController == review && comment == draft",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.deleteComment",
+          "when": "commentController == review && comment == draft",
+          "group": "inline@2"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "review.saveComment",
+          "when": "commentController == review && comment == draft",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.cancelEdit",
+          "when": "commentController == review && comment == draft",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "review.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "review.openCommit",
+          "when": "false"
+        },
+        {
+          "command": "review.openThread",
+          "when": "false"
+        },
+        {
+          "command": "review.addComment",
+          "when": "false"
+        },
+        {
+          "command": "review.ask",
+          "when": "false"
+        },
+        {
+          "command": "review.saveReply",
+          "when": "false"
+        },
+        {
+          "command": "review.toggleResolve",
+          "when": "false"
+        },
+        {
+          "command": "review.editComment",
+          "when": "false"
+        },
+        {
+          "command": "review.deleteComment",
+          "when": "false"
+        },
+        {
+          "command": "review.saveComment",
+          "when": "false"
+        },
+        {
+          "command": "review.cancelEdit",
+          "when": "false"
+        },
+        {
+          "command": "review.useSuggestion",
+          "when": "false"
+        },
+        {
+          "command": "review.openDelta",
+          "when": "false"
+        },
+        {
+          "command": "review.openBlob",
+          "when": "false"
+        },
+        {
+          "command": "review.openRange",
+          "when": "false"
+        },
+        {
+          "command": "review.openDiscussion",
+          "when": "false"
+        },
+        {
+          "command": "review.postNow",
+          "when": "false"
+        },
+        {
+          "command": "review.markHunk",
+          "when": "false"
+        },
+        {
+          "command": "review.openStandard",
+          "when": "false"
+        },
+        {
+          "command": "review.markFileSeen",
+          "when": "false"
+        },
+        {
+          "command": "review.markFileUnseen",
+          "when": "false"
+        },
+        {
+          "command": "review.openHunk",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "review.openDelta",
+          "when": "view == review.tree && viewItem == changedSinceViewed",
+          "group": "inline"
+        },
+        {
+          "command": "review.postNow",
+          "when": "view == review.tree && viewItem == unpostedDraft",
+          "group": "inline"
+        },
+        {
+          "command": "review.nextUnseenSince",
+          "when": "view == review.tree && viewItem == since",
+          "group": "inline"
+        },
+        {
+          "command": "review.markFileSeen",
+          "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
+          "group": "inline"
+        },
+        {
+          "command": "review.markFileSeen",
+          "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
+          "group": "hunks@1"
+        },
+        {
+          "command": "review.markFileUnseen",
+          "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
+          "group": "hunks@2"
+        }
+      ],
+      "editor/lineNumber/context": [
+        {
+          "command": "review.toggleHunkAtLine",
+          "when": "review.open",
+          "group": "review@1"
+        },
+        {
+          "command": "review.markHunkAndNext",
+          "when": "review.open",
+          "group": "review@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "review.toggleHunkAtLine",
+          "when": "review.open",
+          "group": "review@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "review.markHunkAndNext",
+        "key": "ctrl+alt+enter",
+        "when": "review.open && editorTextFocus"
+      },
+      {
+        "command": "review.nextUnseenHunk",
+        "key": "ctrl+alt+n",
+        "when": "review.open"
+      }
+    ]
+  },
+  "scripts": {
+    "bundle-python": "node tools/bundle-python.js",
+    "check": "tsc -p . --noEmit",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js",
+    "compile": "npm run bundle-python && npm run check && npm run build",
+    "watch": "npm run build -- --watch",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.95.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alexmohr/open-vs-code-review"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "review",
+    "pull request",
+    "opencode",
+    "agent"
+  ],
+  "dependencies": {
+    "mathjax-full": "3.2.2"
+  }
+}

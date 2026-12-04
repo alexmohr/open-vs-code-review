@@ -1,0 +1,8 @@
+.vscode/
+src/
+tools/
+node_modules/
+tsconfig.json
+*.vsix
+out/**/*.map
+python/__pycache__/
