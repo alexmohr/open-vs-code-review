@@ -78,6 +78,8 @@ RESOLVE = re.compile(r"^<!-- resolve: (yes|no) -->\n?", re.M)
 REPLY = re.compile(r"^<!-- reply -->\n(.*?)\n?^<!-- /reply -->\n?", re.M | re.S)
 # The review's proposal for a reply; never posted, the page copies it into a reply on request.
 SUGGESTION = re.compile(r"^<!-- suggestion -->\n(.*?)\n?^<!-- /suggestion -->\n?", re.M | re.S)
+# A thread the user dropped from the review in the session; listed above the first comment.
+HIDDEN = re.compile(r"^<!-- hidden: (\S+) -->$", re.M)
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 # Text the page writes must not start a section or look like a marker.
 UNSAFE = re.compile(r"^## |<!--", re.M)
@@ -101,14 +103,6 @@ def front(src):
     return (target.group(1) if target else ""), (commit.group(1) if commit else "")
 
 
-def comment_cut(section):
-    """Where a comment's own text starts: after its generated blocks and cite lines."""
-    ends = [m.end() for m in br.CONTEXT.finditer(section)]
-    ends += [m.end() for m in br.CITE.finditer(section)]
-    ends += [m.end() for m in br.POSTED.finditer(section)]
-    return max(ends, default=section.find("\n") + 1 if "\n" in section else len(section))
-
-
 def read(path):
     if not os.path.isfile(path):
         return None
@@ -125,14 +119,14 @@ def write(path, text):
 
 def comments_state(src):
     target, commit = front(src)
-    _, parts = sections(src, r"^## ")
+    head, parts = sections(src, r"^## ")
     items = []
     for section in parts:
         heading = section.split("\n", 1)[0]
         match, number = br.HEADING.match(heading), NUMBER.match(heading)
         if not match or not number:
             continue
-        cut = comment_cut(section)
+        cut = br.comment_cut(section)
         posted = br.POSTED.search(section)
         items.append({
             "n": number.group(1),
@@ -143,8 +137,10 @@ def comments_state(src):
             "cites": [{"label": m.group(1).strip(), "path": m.group(2), "lines": m.group(3)}
                       for m in br.CITE.finditer(section)],
             "body": section[cut:].strip(),
+            "staged": br.is_staged(section[:cut], section[cut:]),
         })
-    return {"target": target, "commit": commit, "version": version(src), "items": items}
+    return {"target": target, "commit": commit, "version": version(src), "items": items,
+            "hidden": HIDDEN.findall(head)}
 
 
 def conversations(src):
@@ -246,6 +242,7 @@ def save_comments(src, change, diff=None):
     for number, body in edits.items():
         if not body and number not in deletes:
             raise ValueError(f"comment {number}: empty; delete it instead")
+    stages = {str(k): bool(v) for k, v in change.get("stage", {}).items()}
     head, parts = sections(src, r"^## ")
     out = []
     for section in parts:
@@ -253,8 +250,15 @@ def save_comments(src, change, diff=None):
         handle = number.group(1) if number else None
         if handle in deletes:
             continue
-        if handle in edits:
-            section = section[: comment_cut(section)].rstrip("\n") + "\n\n" + edits[handle] + "\n\n"
+        if handle in edits or handle in stages:
+            cut = br.comment_cut(section)
+            body = section[cut:].strip()
+            # The user's own edit of a staged comment keeps it staged.
+            staged = stages.get(handle, br.is_staged(section[:cut], body))
+            if handle in edits:
+                body = edits[handle]
+                section = section[:cut].rstrip("\n") + "\n\n" + body + "\n\n"
+            section = br.mark_staged(section, body, staged)
         out.append(section)
     if out and not out[-1].endswith("\n\n"):
         out[-1] = out[-1].rstrip("\n") + "\n\n"

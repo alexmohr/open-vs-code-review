@@ -6,6 +6,7 @@ Usage: python3 -I build_review.py comments.md > review.json
        python3 -I build_review.py --append <review node id> comments.md
        python3 -I build_review.py --threads <review node id or -> threads.md threads.jsonl
        python3 -I build_review.py --post-one <n> comments.md
+       python3 -I build_review.py --stage|--unstage <n>[,<n>...] comments.md
 
 The file has front matter with `commit:` and, after the closing `-->` of the header comment,
 one section per inline comment headed `## <n>. <path>:<line>` or `## <n>. <path>:<start>-<end>`.
@@ -27,6 +28,9 @@ thread was opened on, so `-` and `+` show what changed since. The report is neve
 PENDING review as a reply in its thread and resolves each thread marked `<!-- resolve: yes -->`.
 A reply already in the thread is skipped, a resolved thread is left alone, and it never
 unresolves. Without replies the review may be `-`.
+
+Only staged comments go into the review (`<!-- staged: <hash> -->`, the hash of the text the
+user staged); `--stage` and `--unstage` set that marker when the user asks to.
 
 `--post-one` publishes comment <n> on its own, outside any review, as the user asked from the
 editor, and marks its section `<!-- posted: <url> -->`. A marked section is left out of the
@@ -548,16 +552,44 @@ def add_code(diff_path, path, threads_path):
 POSTED = re.compile(r"^<!-- posted: (\S+) -->$\n?", re.M)
 
 
-def payload(path, src=None):
+# The user read the comment and wants it posted. The hash is of the text they staged, so a later
+# rewrite, by the agent or by hand, unstages it.
+STAGED = re.compile(r"^<!-- staged(?:: (\S+))? -->$\n?", re.M)
+
+
+def stamp(body):
+    return hashlib.sha256(body.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def is_staged(section, body):
+    found = STAGED.search(section)
+    return bool(found) and found.group(1) == stamp(body)
+
+
+def mark_staged(section, body, staged):
+    """The section with its marker set for `body`, or removed."""
+    section = STAGED.sub("", section)
+    if not staged:
+        return section
+    heading, _, rest = section.partition("\n")
+    return f"{heading}\n\n<!-- staged: {stamp(body)} -->\n{rest}"
+
+
+def payload(path, src=None, staged_only=True):
     src = CONTEXT.sub("", src if src is not None else open(path, encoding="utf-8").read())
     commit = front_matter_commit(src)
     parts = HEADING.split(CITE.sub("", src))
-    comments = []
+    comments, unstaged = [], []
     for i in range(1, len(parts), 4):
         path_, start, end, text = parts[i], int(parts[i + 1]), parts[i + 2], parts[i + 3]
         # Published on its own from the editor; the review must not post it twice.
         if POSTED.search(text):
             continue
+        body = STAGED.sub("", text)
+        if staged_only and not is_staged(text, body):
+            unstaged.append(f"{path_}:{start}")
+            continue
+        text = body
         if PRIVATE.search(text):
             sys.exit(f"{path_}:{start}: broken context block or cite line")
         text = unwrap(text.strip())
@@ -569,8 +601,10 @@ def payload(path, src=None):
         else:
             comment["line"] = start
         comments.append(comment)
+    if unstaged:
+        print(f"warning: not staged, left out: {', '.join(unstaged)}", file=sys.stderr)
     if not comments:
-        sys.exit("no `## <n>. <path>:<line>` sections found")
+        sys.exit("no staged comments to post" if unstaged else "no `## <n>. <path>:<line>` sections found")
     return {"commit_id": commit, "comments": comments}
 
 
@@ -660,7 +694,8 @@ def post_one(number, path):
     if POSTED.search(section):
         sys.exit(f"comment {number} is already posted: {POSTED.search(section).group(1)}")
     head = src[: re.compile(r"^## ", re.M).search(src).start()]
-    comments = payload(path, head + section)["comments"]
+    # Posting one comment is its own OK from the user.
+    comments = payload(path, head + section, staged_only=False)["comments"]
     comment = comments[0]
     fields = {"commit_id": front_matter_commit(src), **comment}
     host, repo, pr = target.groups()
@@ -676,6 +711,29 @@ def post_one(number, path):
         out.write(src.replace(section, marked, 1))
     os.replace(temporary, path)
     print(url)
+
+
+def comment_cut(section):
+    """Where a comment's own text starts: after its generated blocks and marker lines."""
+    ends = [m.end() for pattern in (CONTEXT, CITE, POSTED, STAGED) for m in pattern.finditer(section)]
+    return max(ends, default=section.find("\n") + 1 if "\n" in section else len(section))
+
+
+def stage(numbers, path, staged):
+    with open(path, encoding="utf-8") as comments_file:
+        parts = re.split(r"^(?=## )", comments_file.read(), flags=re.M)
+    wanted = set(numbers.split(","))
+    for i, section in enumerate(parts[1:], 1):
+        number = re.match(r"## (\d+)\. ", section)
+        if number and number.group(1) in wanted:
+            wanted.remove(number.group(1))
+            parts[i] = mark_staged(section, section[comment_cut(section) :], staged)
+    if wanted:
+        sys.exit(f"no comment {', '.join(sorted(wanted))}")
+    temporary = f"{path}.tmp-{os.getpid()}"
+    with open(temporary, "w", encoding="utf-8") as out:
+        out.write("".join(parts))
+    os.replace(temporary, path)
 
 
 THREAD_STATE = """query($id: ID!) {
@@ -753,6 +811,8 @@ if __name__ == "__main__":
         act_on_threads(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 4 and sys.argv[1] == "--post-one":
         post_one(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] in ("--stage", "--unstage"):
+        stage(sys.argv[2], sys.argv[3], sys.argv[1] == "--stage")
     elif len(sys.argv) == 4 and sys.argv[1] == "--append":
         append(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 2:

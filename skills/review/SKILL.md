@@ -202,7 +202,7 @@ review_event: COMMENT   # informational only; the review is posted pending
 One pending GitHub review on `commit`, no review body.
 Each "## <n>. <path>:<line>" or "## <n>. <path>:<start>-<end>" section is one inline comment
 on the RIGHT side at that commit. Delete a section to drop it. The number is not posted.
-The context blocks and cite lines are not posted.
+The context blocks and cite lines are not posted. Only staged comments are posted.
 Conventional Comments.
 -->
 
@@ -227,6 +227,24 @@ awk '/^diff --git/{f=$4;sub("b/","",f)} /^@@/{match($0,/\+[0-9]+/);n=substr($0,R
 ```
 
 A comment must anchor to a line inside a diff hunk.
+
+### Staged comments
+
+Only a staged comment is posted. Staging means the user read it, perhaps edited it, and wants it
+posted: they stage in VS Code, which writes `<!-- staged: <hash> -->` below the heading. The hash
+is of the text, so rewriting a staged comment unstages it; say so when you change one. Never
+write that line yourself, and never stage on your own. When the user asks you to stage or unstage:
+
+```bash
+python3 -I ~/.agents/skills/review/scripts/build_review.py --stage 1,3 "$D/comments.md"
+```
+
+### Dropped comments and threads
+
+To drop a comment, delete its section. To drop a thread (the user's or anyone's), delete its
+section from `threads.md` if it has one, and add `<!-- hidden: <url of its first comment> -->` to
+`comments.md` above the first `## ` section; VS Code then no longer shows it. Threads resolved on
+GitHub are not shown either.
 
 ### Links, code context and citations
 
@@ -445,6 +463,9 @@ in VS Code, which reaches you through `--wait` like a question. Feedback on the 
 not an OK. After posting from VS Code, report the result to it with `--answer`.
 
 1. Re-read `$D/comments.md` and `$D/threads.md` in full; the user may have edited them.
+   Only staged comments are posted. When some are not staged, warn the user and name their
+   numbers; post the staged ones and do not stage the rest yourself. With none staged, post no
+   comments, only act on the threads.
 2. Check the head has not moved: `gh pr view <N> -R <owner>/<repo> --json headRefOid`. If it
    moved, tell the user, refresh `pr.diff` and `commit:`, recompute the line numbers (and
    re-verify affected findings and threads) and rerun `--context` and `--code` before posting.
@@ -471,7 +492,7 @@ not an OK. After posting from VS Code, report the result to it with `--answer`.
    python3 -I ~/.agents/skills/review/scripts/build_review.py --append <node_id> "$D/comments.md"
    ```
 
-   It adds one thread per section, leaves the existing comments and body alone, and skips a
+   It adds one thread per staged section, leaves the existing comments and body alone, and skips a
    comment that is already there, so rerun it after fixing a failure. It fails when GitHub does
    not anchor a comment on the requested lines; report that, especially when the review's
    `commit_id` differs from `commit:`.
@@ -480,7 +501,7 @@ not an OK. After posting from VS Code, report the result to it with `--answer`.
    blocks, and maps `## path:a-b` to a multi-line comment.
 5. Verify: `state` is `PENDING`, and
    `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews/<id>/comments --jq '.[].id' | wc -l`
-   equals the number of sections, or after appending the earlier comments plus the added ones.
+   equals the number of staged sections, or after appending the earlier comments plus the added ones.
 6. Threads: act on the choices in `threads.md` with the pending review's node id. Replies need a
    pending review; when there are no comments and no pending review, create an empty one with
    `gh api -X POST repos/<owner>/<repo>/pulls/<N>/reviews -f commit_id=<commit> --jq .node_id`.
