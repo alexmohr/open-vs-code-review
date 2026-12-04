@@ -1,0 +1,308 @@
+import * as path from "path";
+import * as vscode from "vscode";
+import { Review, VERDICT_THEME } from "./review";
+
+type Node =
+  | { kind: "group"; id: "files" | "unposted" | "pending" | "posted" | "threads" | "others" | "commits" }
+  | { kind: "overview" }
+  | { kind: "all" }
+  | { kind: "since" }
+  | { kind: "continue" }
+  | { kind: "hunk"; path: string; key: string; index: number }
+  | { kind: "ghthread"; key: string }
+  | { kind: "dir"; path: string; label: string }
+  | { kind: "file"; path: string }
+  | { kind: "draft"; n: string }
+  | { kind: "thread"; id: string }
+  | { kind: "commit"; sha: string; title: string }
+  | { kind: "note"; text: string };
+
+const LETTER: Record<string, string> = { added: "A", deleted: "D", renamed: "R", binary: "B", modified: "M" };
+
+export class Tree implements vscode.TreeDataProvider<Node> {
+  private readonly changed = new vscode.EventEmitter<Node | undefined>();
+  readonly onDidChangeTreeData = this.changed.event;
+  review?: Review;
+
+  refresh(): void {
+    this.changed.fire(undefined);
+  }
+
+  getChildren(node?: Node): Node[] {
+    const review = this.review;
+    if (!review) return [];
+    if (!node) {
+      const groups: Node[] = [{ kind: "overview" }, { kind: "all" }];
+      if (review.allSpans("pr").length) groups.push({ kind: "continue" });
+      if (review.prHead() && review.prHead() !== review.commit) groups.push({ kind: "since" });
+      groups.push({ kind: "group", id: "files" });
+      for (const id of ["unposted", "pending", "posted"] as const) {
+        if (this.comments(id).length) groups.push({ kind: "group", id });
+      }
+      if (review.state?.threads || review.githubThreads(true).length) groups.push({ kind: "group", id: "threads" });
+      if (review.githubThreads(false).length) groups.push({ kind: "group", id: "others" });
+      if (review.github.enabled) groups.push({ kind: "group", id: "commits" });
+      return groups;
+    }
+    if (node.kind === "dir") return this.level(node.path);
+    if (node.kind === "file") {
+      return review.allSpans("pr").filter((span) => span.path === node.path)
+        .map((span, index): Node => ({ kind: "hunk", path: node.path, key: span.key, index }));
+    }
+    if (node.kind !== "group") return [];
+    if (node.id === "files") return this.level("");
+    if (node.id === "unposted" || node.id === "pending" || node.id === "posted") {
+      return this.comments(node.id).map((item) => ({ kind: "draft", n: item.n }));
+    }
+    if (node.id === "threads") {
+      return [...(review.state?.threads?.items || []).map((item): Node => ({ kind: "thread", id: item.id })),
+        ...review.githubThreads(true).map(({ key }): Node => ({ kind: "ghthread", key }))];
+    }
+    if (node.id === "others") return review.githubThreads(false).map(({ key }) => ({ kind: "ghthread", key }));
+    if (review.github.error) return [{ kind: "note", text: review.github.error }];
+    return (review.github.pr?.commits || []).map((commit) => ({ kind: "commit", sha: commit.sha, title: commit.title }));
+  }
+
+  // One level of the changed files as folders, a folder with a single subfolder and no files
+  // shown as one row, like GitHub's file tree.
+  private level(prefix: string): Node[] {
+    const under = this.review!.files.map((file) => file.path).filter((p) => p.startsWith(prefix));
+    const dirs = new Map<string, string>();
+    const files: Node[] = [];
+    for (const filePath of under) {
+      const rest = filePath.slice(prefix.length);
+      const cut = rest.indexOf("/");
+      if (cut < 0) {
+        files.push({ kind: "file", path: filePath });
+        continue;
+      }
+      let name = rest.slice(0, cut);
+      if (!dirs.has(name)) {
+        let full = prefix + name + "/";
+        for (;;) {
+          const inside = under.filter((p) => p.startsWith(full)).map((p) => p.slice(full.length));
+          const subdirs = new Set(inside.map((p) => p.split("/")[0]).filter((_, i) => inside[i].includes("/")));
+          if (subdirs.size !== 1 || inside.some((p) => !p.includes("/"))) break;
+          const only = [...subdirs][0];
+          name += "/" + only;
+          full += only + "/";
+        }
+        dirs.set(rest.slice(0, cut), name);
+      }
+    }
+    const folders: Node[] = [...dirs.values()].sort().map((name) => ({ kind: "dir", path: prefix + name + "/", label: name }));
+    return [...folders, ...files];
+  }
+
+  private comments(state: "unposted" | "pending" | "posted") {
+    const review = this.review!;
+    return (review.state?.comments?.items || []).filter((item) => {
+      const posted = review.posted.get(item.n);
+      return state === "unposted" ? !posted : state === "pending" ? !!posted?.pending : !!posted && !posted.pending;
+    });
+  }
+
+  getTreeItem(node: Node): vscode.TreeItem {
+    const review = this.review!;
+    switch (node.kind) {
+      case "overview": {
+        const item = new vscode.TreeItem(review.state?.pr?.title || review.name);
+        item.description = review.state?.pr?.url ? `#${review.target?.number}` : review.state?.comments?.target;
+        item.iconPath = new vscode.ThemeIcon("preview");
+        item.command = { command: "review.overview", title: "Overview" };
+        item.tooltip = "Overview, summary, conversation and the agent's answers";
+        return item;
+      }
+      case "all": {
+        const item = new vscode.TreeItem("All changes");
+        item.description = `${review.files.length} files in one diff`;
+        item.iconPath = new vscode.ThemeIcon("diff-multiple");
+        item.command = { command: "review.allChanges", title: "Open All Changes" };
+        return item;
+      }
+      case "dir": {
+        const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.Expanded);
+        item.id = `dir:${node.path}`;
+        item.iconPath = vscode.ThemeIcon.Folder;
+        item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
+        return item;
+      }
+      case "group": {
+        const counts = {
+          files: ["Changed files", review.files.length],
+          unposted: ["Not posted", this.comments("unposted").length],
+          pending: ["Pending on GitHub", this.comments("pending").length],
+          posted: ["Posted", this.comments("posted").length],
+          threads: ["Your threads", (review.state?.threads?.items.length || 0) + review.githubThreads(true).length],
+          others: ["Other threads", review.githubThreads(false).length],
+          commits: ["Commits", review.github.pr?.commits.length || 0],
+        } as const;
+        const [label, count] = counts[node.id];
+        const open = node.id === "files" || node.id === "unposted" || node.id === "pending";
+        const item = new vscode.TreeItem(label, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        item.description = String(count);
+        if (node.id === "files") {
+          const total = review.allSpans("pr").length;
+          if (total) item.description = `${count} files, ${total - review.unseen("pr")}/${total} hunks seen`;
+        }
+        item.id = `group:${node.id}`;
+        const icon = { unposted: ["comment-draft", "charts.blue"], pending: ["cloud-upload", "charts.yellow"], posted: ["pass-filled", "charts.green"] } as Record<string, string[]>;
+        if (icon[node.id]) item.iconPath = new vscode.ThemeIcon(icon[node.id][0], new vscode.ThemeColor(icon[node.id][1]));
+        return item;
+      }
+      case "file": {
+        const file = review.file(node.path)!;
+        const hasHunks = review.allSpans("pr").some((span) => span.path === node.path);
+        const item = new vscode.TreeItem(path.basename(node.path),
+          hasHunks ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+        item.id = `file:${node.path}`;
+        item.contextValue = "file";
+        item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
+        const drafts = (review.state?.comments?.items || []).filter((c) => review.draftThreadPath(c) === node.path).length;
+        const threads = review.githubThreadsFor(node.path).length;
+        const seen = review.github.seen?.[node.path];
+        const notes = [LETTER[file.status] || "M"];
+        if (drafts) notes.push(`${drafts} draft${drafts > 1 ? "s" : ""}`);
+        if (threads) notes.push(`${threads} thread${threads > 1 ? "s" : ""}`);
+        const unseen = review.unseen("pr", node.path);
+        const total = review.allSpans("pr").filter((span) => span.path === node.path).length;
+        if (total) notes.push(unseen ? `${total - unseen}/${total} seen` : "all seen");
+        if (seen?.state === "DISMISSED") {
+          notes.push("changed since viewed");
+          if (seen.seen) item.contextValue = "changedSinceViewed";
+        }
+        item.description = notes.filter(Boolean).join("  ");
+        // Ticked once every hunk is seen, which a file viewed on GitHub counts as. A tree checkbox
+        // has no third state, so a partly seen file stays unticked and shows a pie instead.
+        const viewed = seen?.state === "VIEWED";
+        if (total || (review.github.enabled && seen)) {
+          item.checkboxState = (total ? unseen === 0 : viewed)
+            ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
+          item.tooltip = `${total - unseen} of ${total} hunks seen. Check to mark all seen${review.github.enabled ? " and the file viewed on GitHub" : ""}.`;
+        }
+        if (total && unseen && unseen < total) {
+          item.iconPath = new vscode.ThemeIcon("pie-chart", new vscode.ThemeColor("charts.orange"));
+        }
+        item.command = { command: "review.openDiff", title: "Open Diff", arguments: [node.path] };
+        return item;
+      }
+      case "draft": {
+        const draft = review.state?.comments?.items.find((c) => c.n === node.n);
+        const first = (draft?.body || "").split("\n").find((line) => line.trim()) || "";
+        const item = new vscode.TreeItem(`${node.n}. ${first}`);
+        item.id = `draft:${node.n}`;
+        item.contextValue = review.posted.has(node.n) ? "postedDraft" : "unpostedDraft";
+        const posted = review.posted.get(node.n);
+        item.description = draft?.location || "";
+        item.tooltip = new vscode.MarkdownString(draft?.body || "");
+        item.iconPath = posted
+          ? new vscode.ThemeIcon(posted.pending ? "cloud-upload" : "pass-filled", new vscode.ThemeColor(posted.pending ? "charts.yellow" : "charts.green"))
+          : new vscode.ThemeIcon("comment-draft", new vscode.ThemeColor("charts.blue"));
+        item.command = { command: "review.openThread", title: "Go to Comment", arguments: [`c${node.n}`] };
+        return item;
+      }
+      case "thread": {
+        const thread = review.state?.threads?.items.find((t) => t.id === node.id);
+        const item = new vscode.TreeItem(`${node.id} ${thread?.finding || ""}`);
+        item.id = `thread:${node.id}`;
+        item.description = `${thread?.verdict || ""}${thread?.resolve ? ", resolve" : ""}${thread?.reply ? ", reply" : ""}`;
+        item.tooltip = new vscode.MarkdownString(thread?.body || "");
+        const icon = { addressed: "pass-filled", partly: "circle-large-outline", answered: "comment-discussion" }[thread?.verdict || ""] || "error";
+        item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(VERDICT_THEME[thread?.verdict || ""] || "foreground"));
+        item.resourceUri = vscode.Uri.from({ scheme: "review-verdict", path: `/${node.id}`, query: thread?.verdict || "" });
+        item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.id, thread?.url] };
+        return item;
+      }
+      case "hunk": {
+        const span = review.allSpans("pr").filter((s) => s.path === node.path)[node.index];
+        const seen = !!span && review.seen.has(span.key);
+        const lines = span ? (span.end > span.start ? `L${span.start}-${span.end}` : `L${span.start}`) : "";
+        const item = new vscode.TreeItem(span?.preview || lines);
+        // The index keeps two identical hunks of a file apart.
+        item.id = `hunk:${node.path}:${node.index}:${node.key}`;
+        item.description = span ? `${lines}  +${span.added} -${span.removed}` : "";
+        item.checkboxState = seen ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
+        item.tooltip = seen ? "Seen; uncheck to mark it unseen" : "Check to mark this hunk seen";
+        item.command = { command: "review.openHunk", title: "Open Hunk", arguments: [node.key] };
+        return item;
+      }
+      case "continue": {
+        const unseen = review.unseen("pr");
+        const total = review.allSpans("pr").length;
+        const item = new vscode.TreeItem(unseen ? (unseen === total ? "Start reviewing" : "Continue reviewing") : "Every hunk seen");
+        item.id = "continue";
+        item.description = unseen ? `${unseen} of ${total} hunks unseen` : `${total} hunks`;
+        item.tooltip = "Open the next hunk you have not marked seen (Ctrl+Alt+N); mark one with Ctrl+Alt+Enter or the buttons above it";
+        item.iconPath = new vscode.ThemeIcon(unseen ? "debug-continue" : "pass-filled",
+          new vscode.ThemeColor(unseen ? "charts.orange" : "charts.green"));
+        item.command = { command: "review.continueReview", title: "Continue Reviewing" };
+        return item;
+      }
+      case "since": {
+        const count = review.newCommits().length;
+        const item = new vscode.TreeItem("Since your review");
+        item.id = "since";
+        // A force-push drops the reviewed commit from the PR's list, so the count is unknown.
+        item.description = count ? `${count} new commit${count > 1 ? "s" : ""}` : "history rewritten";
+        if (review.delta) {
+          const unseen = review.unseen("delta");
+          item.description += unseen ? `, ${unseen} unseen hunk${unseen > 1 ? "s" : ""}` : ", all seen";
+        }
+        item.contextValue = "since";
+        item.tooltip = `Changes from the reviewed commit ${review.commit.slice(0, 7)} to the PR's head ${review.prHead()?.slice(0, 7)}`;
+        item.iconPath = new vscode.ThemeIcon("diff-multiple", new vscode.ThemeColor("charts.orange"));
+        item.command = { command: "review.sinceReview", title: "Since Your Review" };
+        return item;
+      }
+      case "ghthread": {
+        const found = review.githubThreads(true).concat(review.githubThreads(false)).find((t) => t.key === node.key);
+        const thread = found?.thread;
+        const first = thread?.comments[0];
+        const line = thread ? thread.line ?? thread.original : null;
+        const item = new vscode.TreeItem((first?.body || "").split("\n")[0].slice(0, 80) || node.key);
+        item.id = `ghthread:${node.key}`;
+        item.description = `${thread ? `${path.basename(thread.path)}:${line ?? "?"}` : ""}${first?.pending ? ", pending" : ""}${thread?.resolved ? ", resolved" : ""}${thread?.outdated ? ", outdated" : ""}${first ? ` - ${first.author}` : ""}`;
+        item.tooltip = new vscode.MarkdownString(thread?.comments.map((c) => `**${c.author}**: ${c.body}`).join("\n\n---\n\n") || "");
+        item.iconPath = thread?.resolved ? new vscode.ThemeIcon("pass", new vscode.ThemeColor("charts.green"))
+          : first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
+          : new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("charts.blue"));
+        item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.key, first?.url] };
+        return item;
+      }
+      case "commit": {
+        const commit = review.github.pr?.commits.find((c) => c.sha === node.sha);
+        const item = new vscode.TreeItem(node.title);
+        item.id = `commit:${node.sha}`;
+        const fresh = review.newCommits().includes(node.sha);
+        item.description = `${fresh ? "new since review, " : ""}${node.sha.slice(0, 7)} ${commit?.author || ""}`;
+        item.tooltip = commit?.body || node.title;
+        item.iconPath = new vscode.ThemeIcon("git-commit", fresh ? new vscode.ThemeColor("charts.orange") : undefined);
+        item.command = { command: "review.openCommit", title: "Open Commit", arguments: [node.sha, node.title] };
+        return item;
+      }
+      case "note":
+        return new vscode.TreeItem(node.text);
+    }
+  }
+
+  async check(event: vscode.TreeCheckboxChangeEvent<Node>): Promise<void> {
+    const review = this.review;
+    if (!review) return;
+    const hunkKeys = new Map<string, boolean>();
+    for (const [node, state] of event.items) {
+      if (node.kind === "hunk") hunkKeys.set(node.key, state === vscode.TreeItemCheckboxState.Checked);
+    }
+    for (const seen of [true, false]) {
+      const keys = [...hunkKeys].filter(([, value]) => value === seen).map(([key]) => key);
+      if (keys.length) review.markSeen(keys, seen);
+    }
+    for (const [node, state] of event.items) {
+      if (node.kind !== "file") continue;
+      const viewed = state === vscode.TreeItemCheckboxState.Checked;
+      if (review.github.enabled) await review.backend.seen(node.path, viewed);
+      review.markFileViewed(node.path, viewed);
+    }
+    review.github = await review.backend.github();
+    this.refresh();
+  }
+}

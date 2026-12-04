@@ -1,0 +1,1263 @@
+import * as cp from "child_process";
+import * as fs from "fs";
+import * as path from "path";
+import * as vscode from "vscode";
+import {
+  Backend, ChatState, DiffFile, DraftComment, GhThread, GitHubState, State, ThreadDraft,
+} from "./backend";
+import * as gitx from "./git";
+import { forComment } from "./code";
+import { COMMANDS, localize } from "./links";
+import * as opencode from "./opencode";
+import { quotesMarkdown, splitContext } from "./cites";
+import * as hunks from "./hunks";
+import * as terminal from "./terminal";
+import * as worktrees from "./worktree";
+import { Target, folders, headWorktree, openWindow, parseTarget } from "./launch";
+
+export { parseTarget };
+
+export const SCHEME = "review-file";
+
+class Note implements vscode.Comment {
+  savedBody: string;
+  display: string | vscode.MarkdownString;
+  mode = vscode.CommentMode.Preview;
+  thread?: vscode.CommentThread;
+
+  constructor(
+    public body: string | vscode.MarkdownString,
+    public author: vscode.CommentAuthorInformation,
+    public contextValue: string,
+    public label?: string,
+    public timestamp?: Date,
+    public key = "",
+    raw?: string,
+  ) {
+    // What is edited and saved is the raw text, never the badges shown above it.
+    this.savedBody = raw ?? (typeof body === "string" ? body : body.value);
+    this.display = body;
+  }
+}
+
+const LABEL_COLOR: Record<string, string> = {
+  issue: "#cf222e", suggestion: "#1f6feb", nitpick: "#6e7781", question: "#8250df", praise: "#2da44e",
+  todo: "#bf8700", thought: "#1b7c83", note: "#6e7781", chore: "#6e7781", typo: "#6e7781", polish: "#1b7c83",
+};
+
+function badge(text: string, background: string): string {
+  const safe = text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+  return `<span style="color:#ffffff;background-color:${background};">&nbsp;<b>${safe}</b>&nbsp;</span>`;
+}
+
+function rich(head: string, body: string, links: (text: string) => string = (t) => t, after = ""): vscode.MarkdownString {
+  const out = new vscode.MarkdownString(`${head}\n\n${links(forComment(body))}${after ? `\n\n${after}` : ""}`);
+  out.supportHtml = true;
+  out.isTrusted = { enabledCommands: COMMANDS };
+  return out;
+}
+
+function labelBadge(body: string): string {
+  const label = /^\s*([a-z]+)(?:\s*\(([^)]*)\))?:/i.exec(body);
+  if (!label) return "";
+  const color = LABEL_COLOR[label[1].toLowerCase()];
+  return color ? " " + badge(label[2] ? `${label[1]} (${label[2]})` : label[1], color) : "";
+}
+
+function normal(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
+type Mark = "draft" | "not addressed" | "partly" | "addressed" | "answered" | "open" | "resolved";
+const MARK_COLOR: Record<Mark, string> = {
+  draft: "#1f6feb", "not addressed": "#f14c4c", partly: "#cca700", addressed: "#3fb950",
+  answered: "#3794ff", open: "#d29922", resolved: "#6e7781",
+};
+
+interface Desired {
+  uri: vscode.Uri;
+  range: vscode.Range;
+  label: string;
+  context: string;
+  canReply: boolean;
+  expanded: boolean;
+  resolved?: boolean;
+  notes: Note[];
+}
+
+export const VERDICT_COLOR: Record<string, string> = {
+  "not addressed": "#f14c4c", partly: "#cca700", addressed: "#3fb950", answered: "#3794ff",
+};
+export const VERDICT_THEME: Record<string, string> = {
+  "not addressed": "charts.red", partly: "charts.yellow", addressed: "charts.green", answered: "charts.blue",
+};
+
+function markdown(text: string): vscode.MarkdownString {
+  const out = new vscode.MarkdownString(text);
+  out.supportHtml = false;
+  return out;
+}
+
+function lines(location: string): { path: string; start: number; end: number } | undefined {
+  const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(location.trim());
+  if (!match) return undefined;
+  return { path: match[1], start: Number(match[2]), end: Number(match[3] || match[2]) };
+}
+
+export class Review implements vscode.Disposable {
+  readonly name: string;
+  state?: State;
+  files: DiffFile[] = [];
+  github: GitHubState = { enabled: false };
+  chat: ChatState = { messages: [], listening: false, answering: false, queued: 0 };
+  target?: Target;
+  commit = "";
+  repo = "";
+  workingTree = false;
+
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+  private readonly seenChanged = new vscode.EventEmitter<void>();
+  readonly onDidChangeSeen = this.seenChanged.event;
+  private readonly controller: vscode.CommentController;
+  private readonly threads = new Map<string, vscode.CommentThread>();
+  private readonly signatures = new Map<string, string>();
+  private readonly commits = new Map<string, DiffFile[]>();
+  private readonly disposables: vscode.Disposable[] = [];
+  private timer?: NodeJS.Timeout;
+  private marks: { uri: vscode.Uri; range: vscode.Range; kind: Mark }[] = [];
+  private posts = Number.MAX_SAFE_INTEGER;
+  private cleanUpAfterPost = false;
+  readonly posted = new Map<string, { url: string; pending: boolean }>();
+  private readonly styles = new Map<Mark, vscode.TextEditorDecorationType>();
+  private polling?: NodeJS.Timeout;
+  private seenStore?: hunks.Seen;
+  // What changed from the reviewed commit to the PR's head, for "Since your review".
+  delta?: { from: string; to: string; files: DiffFile[] };
+  private deltaLoading?: string;
+  // A box on the first line of each hunk: empty while unseen, ticked once seen. Only a picture:
+  // VS Code gives extensions no clicks in the gutter, so the line number's menu toggles it.
+  private readonly boxUnseen = vscode.window.createTextEditorDecorationType({
+    gutterIconPath: vscode.Uri.file(path.join(__dirname, "..", "media", "hunk-unseen.svg")), gutterIconSize: "contain",
+  });
+  private readonly boxSeen = vscode.window.createTextEditorDecorationType({
+    gutterIconPath: vscode.Uri.file(path.join(__dirname, "..", "media", "hunk-seen.svg")), gutterIconSize: "contain",
+  });
+  private readonly unseenStyle = vscode.window.createTextEditorDecorationType({
+    isWholeLine: true,
+    borderColor: new vscode.ThemeColor("charts.orange"),
+    borderStyle: "dotted",
+    borderWidth: "0 0 0 2px",
+    overviewRulerColor: new vscode.ThemeColor("charts.orange"),
+    overviewRulerLane: vscode.OverviewRulerLane.Left,
+  });
+  private syncing?: Promise<void>;
+  private again = false;
+
+  constructor(readonly backend: Backend, private readonly context: vscode.ExtensionContext) {
+    this.name = path.basename(backend.dir);
+    this.controller = vscode.comments.createCommentController("review", `Review ${this.name}`);
+    this.controller.options = { prompt: "Comment or ask the agent", placeHolder: "Draft a comment or ask about these lines" };
+    this.controller.commentingRangeProvider = {
+      provideCommentingRanges: (document) => this.commentingRanges(document),
+    };
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(backend.dir), "*"));
+    const touched = (uri: vscode.Uri) => {
+      if (/^(comments\.md|threads\.md|threads\.jsonl|chat\.jsonl|pr\.diff|pr\.json|summary\.md)$/.test(path.basename(uri.fsPath))) {
+        this.schedule();
+      }
+    };
+    watcher.onDidChange(touched, null, this.disposables);
+    watcher.onDidCreate(touched, null, this.disposables);
+    this.disposables.push(watcher, this.controller, this.changed, this.seenChanged);
+    for (const [kind, color] of Object.entries(MARK_COLOR) as [Mark, string][]) {
+      const style = vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: `${color}1f`,
+        borderColor: color,
+        borderStyle: "solid",
+        borderWidth: "0 0 0 3px",
+        overviewRulerColor: color,
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
+      });
+      this.styles.set(kind, style);
+      this.disposables.push(style);
+    }
+    this.disposables.push(this.unseenStyle, this.boxUnseen, this.boxSeen);
+    vscode.window.onDidChangeVisibleTextEditors(() => this.decorate(), null, this.disposables);
+    // The server stops 10 minutes after the last request; a minute's ping keeps it while open.
+    this.timer = setInterval(() => void this.backend.ping().catch(() => undefined), 60000);
+  }
+
+  dispose(): void {
+    this.seenStore?.dispose();
+    clearInterval(this.timer);
+    clearInterval(this.polling);
+    for (const thread of this.threads.values()) thread.dispose();
+    this.threads.clear();
+    for (const item of this.disposables) item.dispose();
+  }
+
+  async load(): Promise<void> {
+    await this.backend.start();
+    this.state = await this.backend.state();
+    const front = this.state.comments || this.state.threads;
+    this.commit = front?.commit || "";
+    this.target = parseTarget(front?.target || "");
+    await this.findRepo();
+    log(`open ${this.backend.dir} repo ${this.repo} session ${this.sessionId() || "-"}`);
+    await this.sync(true);
+    void this.attachTerminal().catch((error) => log(`terminal: ${error.message}`));
+  }
+
+  // Bring the agent's session up in a terminal when no TUI shows it, so the questions asked
+  // from here are answered somewhere the user can follow.
+  async attachTerminal(force = false): Promise<void> {
+    const config = vscode.workspace.getConfiguration("review");
+    if (!force && (config.get<string>("agent") !== "opencode" || !config.get<boolean>("openTerminal"))) return;
+    const session = force ? await this.session(!this.sessionId()) : this.sessionId() || await this.session();
+    if (!session) {
+      log("terminal: no opencode session known for this review");
+      if (!force) {
+        void vscode.window.showInformationMessage(`Review: which opencode session runs ${this.name}?`, "Choose Session")
+          .then((answer) => answer && this.attachTerminal(true));
+      }
+      return;
+    }
+    const command = config.get<string>("opencode") || "opencode";
+    const open = await terminal.isOpen(command, session);
+    log(`terminal: ${session} ${open ? `already open (${open})` : "not open"}`);
+    if (open && !force) return;
+    if (open) {
+      const again = await vscode.window.showInformationMessage(
+        `The opencode session is already open (${open}).`, "Open Another Terminal");
+      if (again !== "Open Another Terminal") return;
+    }
+    const info = await opencode.sessionInfo(command, session).catch(() => undefined);
+    const directory = info?.location?.directory && fs.existsSync(info.location.directory) ? info.location.directory : this.repo;
+    terminal.open(command, session, directory, log);
+  }
+
+  private async matches(dir: string): Promise<boolean> {
+    if (!(await gitx.isRepo(dir))) return false;
+    if (!this.target || this.target.local) return true;
+    return !!(await gitx.remoteFor(dir, this.target.slug)) || (!!this.commit && await gitx.hasCommit(dir, this.commit));
+  }
+
+  private async findRepo(): Promise<void> {
+    const remembered = this.context.workspaceState.get<string>(`repo:${this.backend.dir}`);
+    const candidates = [...new Set([...folders(), remembered])]
+      .filter((dir): dir is string => !!dir && fs.existsSync(dir));
+    const usable: string[] = [];
+    for (const dir of candidates) if (await this.matches(dir)) usable.push(dir);
+    // A checkout at the head gives real files, so language features work in the diff.
+    let found: string | undefined;
+    for (const dir of usable) {
+      if (this.commit && (await gitx.head(dir).catch(() => "")) === this.commit) {
+        found = dir;
+        break;
+      }
+    }
+    found = found || usable.find((dir) => folders().includes(dir)) || usable[0];
+    if (!found) found = await this.pickRepo();
+    if (!found) throw new Error("no checkout for this review");
+    await this.useRepo(found);
+  }
+
+  async pickRepo(): Promise<string | undefined> {
+    const items: (vscode.QuickPickItem & { id: string })[] = [];
+    if (this.target && !this.target.local) {
+      items.push({
+        id: "worktree",
+        label: "$(git-branch) Check out the PR head temporarily",
+        detail: "A worktree of a local clone in a new window, removed once that window is closed",
+      });
+    }
+    items.push({ id: "folder", label: "$(folder) Choose a checkout...", detail: "A clone of the repository; the head is read from git if it is elsewhere" });
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Where is the code of ${this.target?.slug ? `${this.target.slug}#${this.target.number}` : this.name}?`,
+      ignoreFocusOut: true,
+    });
+    if (picked?.id === "worktree") return this.worktree();
+    if (picked?.id !== "folder") return undefined;
+    const chosen = await vscode.window.showOpenDialog({
+      canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+      openLabel: "Use for review", title: `Checkout of ${this.target?.slug || this.name}`,
+    });
+    return chosen?.[0]?.fsPath;
+  }
+
+  async worktree(): Promise<string | undefined> {
+    const tree = await headWorktree(this.context, this.backend.dir, [this.repo, ...folders()].filter(Boolean));
+    if (tree && !folders().includes(tree)) await openWindow(this.context, tree, this.backend.dir);
+    return tree;
+  }
+
+  async useRepo(dir: string): Promise<void> {
+    if (!(await gitx.isRepo(dir))) throw new Error(`${dir} is not a git checkout`);
+    this.repo = dir;
+    await this.context.workspaceState.update(`repo:${this.backend.dir}`, dir);
+    if (this.commit && !(await gitx.hasCommit(dir, this.commit)) && this.target && !this.target.local) {
+      // The head is often only on the PR's ref, which a plain fetch of the base does not bring.
+      const url = `https://${this.target.host}/${this.target.slug}.git`;
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Fetching PR #${this.target.number} head` },
+        () => gitx.git(dir, ["fetch", "--no-tags", url, `pull/${this.target!.number}/head`]),
+      );
+    }
+    const local = !!this.target?.local;
+    this.workingTree = local || (!!this.commit && (await gitx.head(dir).catch(() => "")) === this.commit);
+    this.commits.clear();
+    this.changed.fire();
+  }
+
+  schedule(): void {
+    if (this.syncing) {
+      this.again = true;
+      return;
+    }
+    this.syncing = this.sync(false).catch((error) => {
+      void vscode.window.showWarningMessage(`Review: ${error.message}`);
+    }).finally(() => {
+      this.syncing = undefined;
+      if (this.again) {
+        this.again = false;
+        this.schedule();
+      }
+    });
+  }
+
+  async sync(withGitHub: boolean): Promise<void> {
+    const [state, diff, chat] = await Promise.all([this.backend.state(), this.backend.diff(), this.backend.chat()]);
+    this.state = state;
+    this.files = diff.files;
+    // A new answer to Post means the review changed on GitHub; read it again.
+    const posts = chat.messages.filter((m) => m.about === "post" && m.role === "assistant").length;
+    if (posts > this.posts) {
+      withGitHub = true;
+      if (this.cleanUpAfterPost) {
+        this.cleanUpAfterPost = false;
+        log(`posted; removing the checkout of ${this.name}`);
+        setTimeout(() => void this.cleanUp(false).catch((error) => log(`clean up: ${error.message}`)), 1500);
+      }
+    }
+    this.posts = posts;
+    this.chat = chat;
+    if (withGitHub && this.target && !this.target.local) {
+      this.github = await this.backend.github().catch((error) => ({ enabled: true, error: String(error.message) }));
+      this.seenFromViewed();
+    }
+    this.renderThreads();
+    this.pollWhilePending();
+    void this.loadDelta().catch((error) => log(`since review: ${error.message}`));
+    void vscode.commands.executeCommand("setContext", "review.canPost", !!this.target && !this.target.local);
+    this.changed.fire();
+  }
+
+  file(filePath: string): DiffFile | undefined {
+    return this.files.find((file) => file.path === filePath);
+  }
+
+  rightUri(filePath: string): vscode.Uri {
+    const file = this.file(filePath);
+    if (this.workingTree && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
+    return this.virtual(filePath, "new", "pr");
+  }
+
+  leftUri(filePath: string, rev = "pr"): vscode.Uri {
+    return this.virtual(filePath, "old", rev);
+  }
+
+  virtual(filePath: string, side: "old" | "new", rev: string): vscode.Uri {
+    return vscode.Uri.from({
+      scheme: SCHEME,
+      path: "/" + filePath,
+      query: new URLSearchParams({ dir: this.backend.dir, side, rev }).toString(),
+    });
+  }
+
+  // Content for review-file: URIs, the sides of the PR's and its commits' diffs.
+  async content(uri: vscode.Uri): Promise<string> {
+    const query = new URLSearchParams(uri.query);
+    const filePath = uri.path.replace(/^\//, "");
+    const rev = query.get("rev") || "pr";
+    const side = query.get("side");
+    if (rev === "pr") {
+      const file = this.file(filePath);
+      if (!file) return "";
+      const newText = file.status === "deleted" ? "" : await this.headText(filePath);
+      return side === "new" ? newText : gitx.oldSide(file, newText);
+    }
+    if (rev.startsWith("blob:")) {
+      return (await gitx.show(this.repo, rev.slice(5), filePath)) ?? "";
+    }
+    if (rev === "delta") {
+      const delta = await this.backend.delta(filePath);
+      const file = delta.files.find((item) => item.path === filePath) || delta.files[0];
+      const newText = await this.headText(filePath);
+      return side === "new" || !file ? newText : gitx.oldSide(file, newText);
+    }
+    const files = await this.commitFiles(rev);
+    const file = files.find((item) => item.path === filePath);
+    if (!file) return "";
+    const newText = file.status === "deleted" ? "" : (await gitx.show(this.repo, rev, filePath)) ?? "";
+    return side === "new" ? newText : gitx.oldSide(file, newText);
+  }
+
+  private async headText(filePath: string): Promise<string> {
+    if (this.workingTree) {
+      try {
+        return await fs.promises.readFile(path.join(this.repo, filePath), "utf-8");
+      } catch {
+        return "";
+      }
+    }
+    return (await gitx.show(this.repo, this.commit, filePath)) ?? "";
+  }
+
+  async commitFiles(sha: string): Promise<DiffFile[]> {
+    let files = this.commits.get(sha);
+    if (!files) {
+      files = (await this.backend.commit(sha)).files;
+      this.commits.set(sha, files);
+    }
+    return files;
+  }
+
+  async openDiff(filePath: string, line?: number): Promise<void> {
+    const file = this.file(filePath);
+    const title = `${path.basename(filePath)} (${file?.status === "added" ? "added" : file?.status === "deleted" ? "deleted" : "review"})`;
+    const options: vscode.TextDocumentShowOptions = { preview: true };
+    if (line) options.selection = new vscode.Range(line - 1, 0, line - 1, 0);
+    await vscode.commands.executeCommand("vscode.diff", this.leftUri(filePath), this.rightUri(filePath), title, options);
+  }
+
+  // GitHub links in the review's text, rewritten to open here.
+  readonly links = (text: string): string => localize(text, {
+    slug: this.target?.local ? "" : this.target?.slug || "",
+    number: this.target?.number || "",
+    host: this.target?.host || "github.com",
+    paths: this.files.map((file) => file.path),
+  });
+
+  // The objects a link names may be older heads; fetch them once when they are missing.
+  private async ensure(...shas: string[]): Promise<string[]> {
+    const full: string[] = [];
+    for (const sha of shas) {
+      if (!(await gitx.hasCommit(this.repo, sha)) && this.target && !this.target.local) {
+        await gitx.git(this.repo, ["fetch", "--no-tags", `https://${this.target.host}/${this.target.slug}.git`, sha]).catch(() => undefined);
+      }
+      full.push((await gitx.git(this.repo, ["rev-parse", `${sha}^{commit}`]).catch(() => { throw new Error(`commit ${sha} is not in ${this.repo}`); })).trim());
+    }
+    return full;
+  }
+
+  async openBlob(sha: string, filePath: string, line?: number): Promise<void> {
+    const [full] = await this.ensure(sha);
+    const uri = full === this.commit ? this.rightUri(filePath) : this.virtual(filePath, "new", `blob:${full}`);
+    const document = await vscode.workspace.openTextDocument(uri);
+    const options: vscode.TextDocumentShowOptions = { preview: true };
+    if (line) options.selection = new vscode.Range(line - 1, 0, line - 1, 0);
+    await vscode.window.showTextDocument(document, options);
+  }
+
+  async openRange(from: string, to: string, title?: string): Promise<void> {
+    const [a, b] = await this.ensure(from, to);
+    const names = (await gitx.git(this.repo, ["diff", "--name-only", "--no-renames", a, b])).split("\n").filter(Boolean);
+    const resources = names.map((name) => [vscode.Uri.file(path.join(this.repo, name)),
+      this.virtual(name, "new", `blob:${a}`),
+      b === this.commit ? this.rightUri(name) : this.virtual(name, "new", `blob:${b}`)]);
+    if (!resources.length) {
+      void vscode.window.showInformationMessage(`Review: no file changed between ${a.slice(0, 7)} and ${b.slice(0, 7)}.`);
+      return;
+    }
+    await vscode.commands.executeCommand("vscode.changes", title || `Changes ${a.slice(0, 7)}..${b.slice(0, 7)}`, resources);
+  }
+
+  // Hunks marked seen, per PR, shared by every review of it and every window.
+  get seen(): hunks.Seen {
+    if (!this.seenStore) {
+      const id = this.target && !this.target.local ? `${this.target.host}-${this.target.slug}-${this.target.number}` : `local-${this.backend.dir}`;
+      this.seenStore = new hunks.Seen(id);
+      // Not onDidChange: that also re-renders the diff documents, which a mark does not touch.
+      this.seenStore.onDidChange(() => {
+        this.decorate();
+        this.seenChanged.fire();
+      }, null, this.disposables);
+    }
+    return this.seenStore;
+  }
+
+  // The hunks of the PR's diff, or of the changes since the review, that a document shows on its
+  // new side.
+  spansFor(uri: vscode.Uri): { kind: "pr" | "delta"; spans: hunks.Span[] } | undefined {
+    const filePath = this.pathOf(uri);
+    if (!filePath) return undefined;
+    if (uri.scheme === SCHEME) {
+      const query = new URLSearchParams(uri.query);
+      if (query.get("dir") !== this.backend.dir || query.get("side") !== "new") return undefined;
+      if (this.delta && query.get("rev") === `blob:${this.delta.to}`) {
+        const file = this.delta.files.find((f) => f.path === filePath);
+        return file ? { kind: "delta", spans: hunks.spans(file) } : undefined;
+      }
+    }
+    if (uri.toString() !== this.rightUri(filePath).toString()) return undefined;
+    const file = this.file(filePath);
+    return file ? { kind: "pr", spans: hunks.spans(file) } : undefined;
+  }
+
+  allSpans(kind: "pr" | "delta"): hunks.Span[] {
+    const files = kind === "pr" ? this.files : this.delta?.files || [];
+    return files.flatMap((file) => hunks.spans(file));
+  }
+
+  unseen(kind: "pr" | "delta", filePath?: string): number {
+    return this.allSpans(kind).filter((span) => (!filePath || span.path === filePath) && !this.seen.has(span.key)).length;
+  }
+
+  // The hunk on a line of a review diff, from the line number's menu.
+  toggleAt(uri: vscode.Uri, line: number): void {
+    const spans = this.spansFor(uri)?.spans || [];
+    const span = spans.find((s) => line >= s.start && line <= s.end) || [...spans].reverse().find((s) => s.start <= line);
+    if (!span) throw new Error("no hunk of the review on this line");
+    this.markSeen([span.key], !this.seen.has(span.key));
+  }
+
+  markSeen(keys: string[], seen: boolean): void {
+    if (!keys.length) return;
+    this.seen.set(keys, seen);
+    void this.syncViewed(keys).catch((error) => log(`viewed: ${error.message}`));
+  }
+
+  // A file whose hunks are all seen is viewed on GitHub; one with an unseen hunk is not.
+  private async syncViewed(keys: string[]): Promise<void> {
+    if (!this.github.enabled || !this.github.seen) return;
+    const touched = new Set(this.allSpans("pr").filter((span) => keys.includes(span.key)).map((span) => span.path));
+    let changed = false;
+    for (const filePath of touched) {
+      const viewed = this.github.seen[filePath]?.state === "VIEWED";
+      const all = this.unseen("pr", filePath) === 0;
+      if (all !== viewed) {
+        await this.backend.seen(filePath, all);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.github = await this.backend.github();
+      this.seenChanged.fire();
+    }
+  }
+
+  // A file viewed on GitHub has all its hunks seen. Recorded, not only shown, so the hunks stay
+  // seen when GitHub drops the flag because the file changed: only the changed hunks are new.
+  private seenFromViewed(): void {
+    const viewed = new Set(Object.entries(this.github.seen || {}).filter(([, s]) => s.state === "VIEWED").map(([p]) => p));
+    const keys = this.allSpans("pr").filter((span) => viewed.has(span.path) && !this.seen.has(span.key)).map((span) => span.key);
+    if (keys.length) this.seen.set(keys, true);
+  }
+
+  // Ticking a file viewed marks its hunks seen; unticking marks them unseen.
+  markFileViewed(filePath: string, viewed: boolean): void {
+    const keys = this.allSpans("pr").filter((span) => span.path === filePath).map((span) => span.key);
+    if (keys.length) this.seen.set(keys, viewed);
+  }
+
+  async loadDelta(): Promise<void> {
+    const head = this.prHead();
+    if (!head || head === this.commit || !this.repo) {
+      this.delta = undefined;
+      return;
+    }
+    if (this.delta?.to === head || this.deltaLoading === head) return;
+    this.deltaLoading = head;
+    try {
+      const [a, b] = await this.ensure(this.commit, head);
+      const text = await gitx.git(this.repo, ["diff", "--no-renames", "--no-color", "-U3", a, b]);
+      this.delta = { from: a, to: b, files: hunks.parseUnified(text) };
+      this.decorate();
+      this.changed.fire();
+    } finally {
+      this.deltaLoading = undefined;
+    }
+  }
+
+  async openHunkByKey(key: string): Promise<void> {
+    const span = this.allSpans("pr").find((s) => s.key === key);
+    if (span) await this.openHunk("pr", span);
+  }
+
+  private async openHunk(kind: "pr" | "delta", span: hunks.Span): Promise<void> {
+    await this.openMulti(kind, { path: span.path, line: span.start });
+  }
+
+  // The next unseen hunk after the cursor, in file order, wrapping around; optionally marking the
+  // hunk at the cursor seen first. Without a review diff in front, it starts at the top of `kind`.
+  async nextUnseen(kind?: "pr" | "delta", markCurrent = false, after?: string): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    const here = editor ? this.spansFor(editor.document.uri) : undefined;
+    const mode = kind || here?.kind || "pr";
+    const all = this.allSpans(mode);
+    let index = -1;
+    if (after) {
+      // From a button on a hunk: that hunk, wherever the cursor is.
+      index = all.findIndex((span) => span.key === after);
+      if (markCurrent && index >= 0) this.markSeen([after], true);
+    } else if (here && here.kind === mode && editor) {
+      const filePath = this.pathOf(editor.document.uri)!;
+      const line = editor.selection.active.line + 1;
+      const inFile = all.filter((span) => span.path === filePath);
+      const current = inFile.find((span) => line >= span.start && line <= span.end)
+        || [...inFile].reverse().find((span) => span.start <= line);
+      if (markCurrent && current) this.markSeen([current.key], true);
+      index = current ? all.indexOf(current) : all.findIndex((span) => span.path === filePath) - 1;
+    }
+    for (let step = 1; step <= all.length; step++) {
+      const span = all[(index + step + all.length) % all.length];
+      if (!this.seen.has(span.key)) {
+        await this.openHunk(mode, span);
+        return;
+      }
+    }
+    void vscode.window.showInformationMessage(mode === "pr"
+      ? `Review: every hunk of ${this.name} is seen.` : "Review: every change since your review is seen.");
+  }
+
+  // The PR's head on GitHub now, and the commits pushed since the reviewed one.
+  prHead(): string | undefined {
+    const commits = this.github.pr?.commits || [];
+    return commits.length ? commits[commits.length - 1].sha : undefined;
+  }
+
+  newCommits(): string[] {
+    const commits = (this.github.pr?.commits || []).map((c) => c.sha);
+    const at = commits.indexOf(this.commit);
+    return at < 0 ? [] : commits.slice(at + 1);
+  }
+
+  // What changed on the PR since the commit this review read, without reviewing again.
+  async openSinceReview(): Promise<void> {
+    const head = this.prHead();
+    if (!head || head === this.commit) {
+      void vscode.window.showInformationMessage(`Review: nothing was pushed to ${this.name} since the reviewed commit.`);
+      return;
+    }
+    await this.loadDelta();
+    if (this.delta) await this.openMulti("delta");
+    else await this.openRange(this.commit, head, `Since your review (${this.commit.slice(0, 7)}..${head.slice(0, 7)})`);
+  }
+
+  // GitHub threads the review's files do not list: the user's (posted or written on GitHub) and
+  // everyone else's. A draft's own thread is listed with the draft.
+  githubThreads(mine: boolean): { key: string; thread: GhThread }[] {
+    const listed = new Set([
+      ...(this.state?.threads?.items || []).map((t) => t.url),
+      ...[...this.posted.values()].map((p) => p.url),
+    ]);
+    const viewer = this.github.pr?.viewer;
+    return (this.github.pr?.threads || [])
+      .filter((t) => t.comments.length && !listed.has(t.comments[0].url))
+      .filter((t) => (viewer ? t.comments[0].author === viewer : false) === mine)
+      .map((thread) => ({ key: `gh:${thread.comments[0].url}`, thread }));
+  }
+
+  async openDiscussion(id: string, url: string): Promise<void> {
+    for (const [key, thread] of this.threads) {
+      const found = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url.endsWith(`#discussion_r${id}`) || c.url.endsWith(`r${id}`)));
+      if (found && thread.uri.toString() === this.rightUri(found.path).toString()
+          && thread.range?.end.line === (found.line ?? found.original ?? 0) - 1) {
+        await this.revealThread(key);
+        return;
+      }
+    }
+    await vscode.env.openExternal(vscode.Uri.parse(url));
+  }
+
+  async openDelta(filePath: string): Promise<void> {
+    const since = this.github.seen?.[filePath]?.seen;
+    await vscode.commands.executeCommand("vscode.diff", this.virtual(filePath, "old", "delta"), this.rightUri(filePath),
+      `${path.basename(filePath)} (since viewed at ${since ? since.slice(0, 7) : "?"})`);
+  }
+
+  async openAll(): Promise<void> {
+    await this.openMulti("pr");
+  }
+
+  // The PR's diff, or the changes since the review, in VS Code's multi-file diff with its file
+  // list, optionally scrolled to a hunk. A stable source URI makes every call reuse one editor.
+  // The internal command is the only one that can scroll; without it, the diff of the one file.
+  private async openMulti(kind: "pr" | "delta", reveal?: { path: string; line: number }): Promise<void> {
+    const delta = this.delta;
+    const files = kind === "pr" ? this.files.map((f) => f.path) : (delta?.files || []).map((f) => f.path);
+    const sides = (filePath: string): [vscode.Uri, vscode.Uri] => kind === "pr"
+      ? [this.leftUri(filePath), this.rightUri(filePath)]
+      : [this.virtual(filePath, "new", `blob:${delta!.from}`), this.virtual(filePath, "new", `blob:${delta!.to}`)];
+    const title = kind === "pr" ? `Review ${this.name}` : `Since your review (${delta!.from.slice(0, 7)}..${delta!.to.slice(0, 7)})`;
+    const source = vscode.Uri.from({ scheme: SCHEME, path: `/${kind}`, query: new URLSearchParams({ dir: this.backend.dir, multi: kind }).toString() });
+    const resources = files.map((filePath) => { const [originalUri, modifiedUri] = sides(filePath); return { originalUri, modifiedUri }; });
+    try {
+      await vscode.commands.executeCommand("_workbench.openMultiDiffEditor", {
+        title,
+        multiDiffSourceUri: source,
+        resources,
+        reveal: reveal ? {
+          modifiedUri: sides(reveal.path)[1],
+          range: { startLineNumber: reveal.line, startColumn: 1, endLineNumber: reveal.line, endColumn: 1 },
+        } : undefined,
+      });
+    } catch (error) {
+      log(`multi-file diff: ${error instanceof Error ? error.message : String(error)}`);
+      if (reveal) {
+        const [left, right] = sides(reveal.path);
+        await vscode.commands.executeCommand("vscode.diff", left, right, `${path.basename(reveal.path)}`,
+          { preview: true, selection: new vscode.Range(reveal.line - 1, 0, reveal.line - 1, 0) });
+      } else {
+        await vscode.commands.executeCommand("vscode.changes", title,
+          files.map((filePath) => [vscode.Uri.file(path.join(this.repo, filePath)), ...sides(filePath)]));
+      }
+    }
+  }
+
+  async openCommit(sha: string, title: string): Promise<void> {
+    const files = await this.commitFiles(sha);
+    const resources = files.map((file) => [vscode.Uri.file(path.join(this.repo, file.path)),
+      this.virtual(file.path, "old", sha), this.virtual(file.path, "new", sha)]);
+    await vscode.commands.executeCommand("vscode.changes", `${sha.slice(0, 7)} ${title}`, resources);
+  }
+
+  async revealThread(key: string): Promise<void> {
+    const posted = /^c\d+$/.test(key) ? this.posted.get(key.slice(1)) : undefined;
+    const thread = this.threads.get(posted ? `gh:${posted.url}` : key);
+    if (!thread) return;
+    const filePath = this.pathOf(thread.uri);
+    if (filePath) await this.openDiff(filePath, thread.range ? thread.range.start.line + 1 : undefined);
+    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+  }
+
+  pathOf(uri: vscode.Uri): string | undefined {
+    if (uri.scheme === SCHEME) return uri.path.replace(/^\//, "");
+    if (uri.scheme === "file" && this.repo) {
+      const relative = path.relative(this.repo, uri.fsPath);
+      if (!relative.startsWith("..")) return relative.split(path.sep).join("/");
+    }
+    return undefined;
+  }
+
+  private commentingRanges(document: vscode.TextDocument): vscode.Range[] {
+    const filePath = this.pathOf(document.uri);
+    if (!filePath) return [];
+    const query = document.uri.scheme === SCHEME ? new URLSearchParams(document.uri.query) : undefined;
+    if (query && (query.get("side") !== "new" || query.get("rev") !== "pr" || query.get("dir") !== this.backend.dir)) return [];
+    if (document.uri.toString() !== this.rightUri(filePath).toString()) return [];
+    const file = this.file(filePath);
+    return (file?.hunks || []).flatMap((hunk) => {
+      const numbers = hunk.rows.map((row) => row[2]).filter((n): n is number => n !== null);
+      if (!numbers.length) return [];
+      return [new vscode.Range(Math.min(...numbers) - 1, 0, Math.max(...numbers) - 1, 0)];
+    });
+  }
+
+  private chatNotes(key: string): Note[] {
+    return this.chat.messages.filter((message) => message.about === key).map((message) => new Note(
+      rich(message.role === "user" ? badge("YOU ASKED", "#8250df") : badge("AGENT", "#2da44e"), message.text, this.links),
+      { name: message.role === "user" ? "You asked" : "Agent" },
+      message.role === "user" ? "question" : "answer",
+      undefined,
+      message.time ? new Date(message.time * 1000) : undefined,
+    ));
+  }
+
+  private desired(): Map<string, Desired> {
+    const want = new Map<string, Desired>();
+    this.marks = [];
+    this.posted.clear();
+    for (const item of this.state?.comments?.items || []) {
+      const at = lines(item.location);
+      if (!at) continue;
+      const posted = item.posted ? { url: this.threadUrl(item.posted), pending: false } : this.postedAs(at.path, at.start, at.end, item.body);
+      if (posted) {
+        // Once posted, the comment is the GitHub thread; a second draft thread would repeat it.
+        this.posted.set(item.n, posted);
+        continue;
+      }
+      const note = new Note(rich(badge(`DRAFT ${item.n}`, MARK_COLOR.draft) + labelBadge(item.body), item.body, this.links, this.standards(item)),
+        { name: `Draft ${item.n}` }, "draft", "not posted", undefined, item.n, item.body);
+      this.marks.push({ uri: this.rightUri(at.path), range: new vscode.Range(at.start - 1, 0, at.end - 1, 0), kind: "draft" });
+      want.set(`c${item.n}`, {
+        uri: this.rightUri(at.path),
+        range: new vscode.Range(at.start - 1, 0, at.end - 1, 0),
+        label: `Draft comment ${item.n}`,
+        context: "draft",
+        canReply: true,
+        expanded: true,
+        notes: [note, ...this.chatNotes(`c${item.n}`)],
+      });
+    }
+    const mine = new Map<string, ThreadDraft>();
+    for (const item of this.state?.threads?.items || []) if (item.url) mine.set(item.url, item);
+    const seen = new Set<string>();
+    for (const thread of this.github.pr?.threads || []) {
+      const first = thread.comments[0];
+      if (!first || thread.side !== "RIGHT") continue;
+      const draft = mine.get(first.url);
+      if (draft) seen.add(draft.url);
+      const line = thread.line ?? thread.original;
+      if (!line || !this.file(thread.path)) continue;
+      const start = thread.start ?? line;
+      const key = draft ? draft.id : `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
+      const state = thread.resolved ? " " + badge("RESOLVED", MARK_COLOR.resolved) : thread.outdated ? " " + badge("OUTDATED", "#57606a") : "";
+      const fromDraft = new Map([...this.posted].filter(([, p]) => p.url === first.url).map(([n]) => [n, true]));
+      const from = fromDraft.size ? ` (was draft ${[...fromDraft.keys()].join(", ")})` : "";
+      const cited = [...fromDraft.keys()].map((n) => this.state?.comments?.items.find((item) => item.n === n))
+        .filter((item): item is DraftComment => !!item).map((item) => this.standards(item)).filter(Boolean).join("\n\n");
+      const notes = thread.comments.map((comment, index) => {
+        const ours = index === 0 && fromDraft.size > 0;
+        const status = comment.pending ? " " + badge("PENDING ON GITHUB", "#bf8700") : ours ? " " + badge("POSTED", MARK_COLOR.addressed) : "";
+        return new Note(
+          rich(badge(comment.author, comment.pending ? "#bf8700" : "#57606a") + status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
+          { name: comment.author },
+          "github",
+          comment.pending ? `pending on GitHub${ours ? from : ""}` : ours ? `posted${from}` : undefined,
+          comment.time ? new Date(comment.time) : undefined,
+        );
+      });
+      if (draft) notes.push(...this.draftNotes(draft));
+      notes.push(...this.chatNotes(key));
+      const kind: Mark = draft ? (draft.verdict as Mark) : thread.resolved ? "resolved" : "open";
+      this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
+      want.set(draft ? draft.id : `gh:${first.url}`, {
+        uri: this.rightUri(thread.path),
+        range: new vscode.Range(start - 1, 0, line - 1, 0),
+        label: `${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}${thread.resolved ? "resolved" : "open"}${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
+          .replace(/^[a-z]/, (c) => c.toUpperCase()),
+        context: draft ? `mine:${draft.id}` : `other:${key}`,
+        canReply: true,
+        expanded: !!draft || !thread.resolved,
+        resolved: thread.resolved,
+        notes,
+      });
+    }
+    return want;
+  }
+
+  // A draft is posted when a GitHub thread on its file holds a comment with its text, as the
+  // posting step writes it; or, once the user edited it there, when a thread they started on that
+  // file begins within the draft's lines, at the posted commit or now.
+  private postedAs(filePath: string, start: number, end: number, body: string): { url: string; pending: boolean } | undefined {
+    const text = normal(body);
+    const threads = (this.github.pr?.threads || []).filter((thread) => thread.path === filePath && thread.comments.length);
+    for (const thread of threads) {
+      const comment = text ? thread.comments.find((c) => normal(c.body) === text) : undefined;
+      if (comment) return { url: thread.comments[0].url, pending: comment.pending };
+    }
+    const viewer = this.github.pr?.viewer;
+    if (!viewer) return undefined;
+    const within = (n: number | null) => n !== null && n >= start && n <= end;
+    for (const thread of threads) {
+      const first = thread.comments[0];
+      if (first.author === viewer && (within(thread.original) || within(thread.line))) {
+        return { url: first.url, pending: first.pending };
+      }
+    }
+    return undefined;
+  }
+
+  // The thread a comment posted on its own opened, keyed like the threads by its first comment.
+  private threadUrl(comment: string): string {
+    const thread = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url === comment));
+    return thread?.comments[0]?.url || comment;
+  }
+
+  // One draft published as a single comment, outside any review, by the skill's build_review.py,
+  // which also marks it so the review's posting step skips it.
+  async postNow(n: string): Promise<void> {
+    const item = this.state?.comments?.items.find((c) => c.n === n);
+    if (!item || !this.target || this.target.local) throw new Error("only a draft of a PR review can be posted");
+    if (this.posted.has(n)) throw new Error(`comment ${n} is already on GitHub`);
+    const answer = await vscode.window.showWarningMessage(
+      `Post comment ${n} on ${item.location} now, on its own and visible to everyone?`,
+      { modal: true, detail: item.body }, "Post Now");
+    if (answer !== "Post Now") return;
+    const script = path.join(path.dirname(scriptPath()), "build_review.py");
+    const url = await new Promise<string>((done, fail) => {
+      cp.execFile("python3", ["-I", script, "--post-one", n, path.join(this.backend.dir, "comments.md")],
+        { cwd: this.backend.dir, timeout: 60000 }, (error, stdout, stderr) => {
+          if (error) fail(new Error((stderr || stdout || error.message).trim()));
+          else done(stdout.trim());
+        });
+    });
+    log(`posted comment ${n}: ${url}`);
+    await this.sync(true);
+    void vscode.window.showInformationMessage(`Review: comment ${n} posted.`, "Open on GitHub").then((open) => {
+      if (open) void vscode.env.openExternal(vscode.Uri.parse(url));
+    });
+  }
+
+  // The standards a draft cites, collapsed below it; they are not posted.
+  standards(item: DraftComment): string {
+    const { quotes } = splitContext(item.context, item.cites);
+    return quotes.length ? quotesMarkdown(quotes) : "";
+  }
+
+  private replyPosted(draft: ThreadDraft): boolean {
+    const text = normal(draft.reply);
+    const thread = (this.github.pr?.threads || []).find((t) => t.comments[0]?.url === draft.url);
+    return !!text && !!thread?.comments.slice(1).some((c) => normal(c.body) === text);
+  }
+
+  private draftNotes(draft: ThreadDraft): Note[] {
+    const color = VERDICT_COLOR[draft.verdict] || "#888888";
+    const verdict = `${badge(`${draft.id} ${draft.verdict.toUpperCase()}`, color)} **${draft.finding}**`;
+    const parts = [verdict, draft.body];
+    if (draft.suggestion) parts.push(`${badge("SUGGESTED REPLY", "#1b7c83")}\n\n${draft.suggestion}`);
+    parts.push(draft.reply ? `${badge("REPLY DRAFT", "#1f6feb")}\n\n${draft.reply}` : badge("NO REPLY DRAFT", "#57606a"));
+    parts.push(draft.resolve ? badge("RESOLVE ON POST", "#2da44e") : badge("KEEP OPEN", "#57606a"));
+    const text = new vscode.MarkdownString(this.links(forComment(parts.filter(Boolean).join("\n\n"))));
+    text.supportHtml = true;
+    text.isTrusted = { enabledCommands: COMMANDS };
+    const state = !draft.reply ? "review only" : this.replyPosted(draft) ? "reply posted" : "reply not posted";
+    return [new Note(text, { name: `Review ${draft.id}` }, "verdict", state)];
+  }
+
+  // Commented lines are tinted in their thread's color, so they stand out in a long diff.
+  private decorate(): void {
+    for (const editor of vscode.window.visibleTextEditors) {
+      const shown = this.spansFor(editor.document.uri)?.spans || [];
+      const unseen = shown.filter((span) => !this.seen.has(span.key));
+      editor.setDecorations(this.unseenStyle, unseen.map((span) => new vscode.Range(span.start - 1, 0, span.end - 1, 0)));
+      const first = (span: hunks.Span) => new vscode.Range(span.start - 1, 0, span.start - 1, 0);
+      editor.setDecorations(this.boxUnseen, unseen.map(first));
+      editor.setDecorations(this.boxSeen, shown.filter((span) => this.seen.has(span.key)).map(first));
+      const here = this.marks.filter((mark) => mark.uri.toString() === editor.document.uri.toString());
+      for (const [kind, style] of this.styles) {
+        editor.setDecorations(style, here.filter((mark) => mark.kind === kind).map((mark) => mark.range));
+      }
+    }
+  }
+
+  private renderThreads(): void {
+    const want = this.desired();
+    this.decorate();
+    for (const [key, thread] of this.threads) {
+      // Threads the user opened from the diff stay until they are disposed by hand.
+      if (thread.contextValue?.startsWith("new")) {
+        const about = thread.contextValue.slice(4);
+        const notes = this.chatNotes(about);
+        const asked = notes.map((note) => note.savedBody).join("\0");
+        if (this.signatures.get(key) !== asked) {
+          thread.comments = notes;
+          this.signatures.set(key, asked);
+        }
+        continue;
+      }
+      if (!want.has(key)) {
+        thread.dispose();
+        this.threads.delete(key);
+        this.signatures.delete(key);
+      }
+    }
+    for (const [key, desired] of want) {
+      let thread = this.threads.get(key);
+      const signature = JSON.stringify([desired.label, desired.context, desired.notes.map((n) => [n.author.name, n.savedBody, n.label])]);
+      if (thread && (thread.uri.toString() !== desired.uri.toString() || !thread.range?.isEqual(desired.range))) {
+        thread.dispose();
+        thread = undefined;
+      }
+      if (!thread) {
+        thread = this.controller.createCommentThread(desired.uri, desired.range, []);
+        thread.collapsibleState = desired.expanded
+          ? vscode.CommentThreadCollapsibleState.Expanded : vscode.CommentThreadCollapsibleState.Collapsed;
+        this.threads.set(key, thread);
+        this.signatures.delete(key);
+      }
+      if (this.signatures.get(key) === signature) continue;
+      if (thread.comments.some((comment) => comment.mode === vscode.CommentMode.Editing)) continue;
+      for (const note of desired.notes) note.thread = thread;
+      thread.comments = desired.notes;
+      thread.label = desired.label;
+      thread.contextValue = desired.context;
+      thread.canReply = desired.canReply;
+      if (desired.resolved !== undefined) {
+        thread.state = desired.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
+      }
+      this.signatures.set(key, signature);
+    }
+  }
+
+  // What a question on a thread is about, in review_app.py's terms.
+  about(thread: vscode.CommentThread): string | undefined {
+    for (const [key, value] of this.threads) {
+      if (value !== thread) continue;
+      if (/^c\d+$|^T\d+$/.test(key)) return key;
+      if (thread.contextValue?.startsWith("other:")) return thread.contextValue.slice(6);
+      if (thread.contextValue?.startsWith("new:")) return thread.contextValue.slice(4);
+    }
+    const filePath = this.pathOf(thread.uri);
+    if (!filePath || !thread.range) return undefined;
+    const start = thread.range.start.line + 1;
+    const end = thread.range.end.line + 1;
+    return `L:${filePath}:${start === end ? start : `${start}-${end}`}`;
+  }
+
+  async ask(reply: vscode.CommentReply): Promise<void> {
+    const text = reply.text.trim();
+    if (!text) return;
+    const about = this.about(reply.thread);
+    if (!about) throw new Error("cannot tell what this question is about");
+    if (about.startsWith("L:") && !this.isManaged(reply.thread)) {
+      // Keep the thread the user typed into, so the answer lands where they asked.
+      reply.thread.contextValue = `new:${about}`;
+      reply.thread.label = "Question";
+      reply.thread.canReply = true;
+      this.threads.set(`new:${about}:${Date.now()}`, reply.thread);
+    }
+    this.chat = await this.backend.ask(text, about);
+    this.renderThreads();
+    await this.nudge();
+    void this.attachTerminal().catch((error) => log(`terminal: ${error.message}`));
+    this.pollWhilePending();
+    this.changed.fire();
+  }
+
+  private isManaged(thread: vscode.CommentThread): boolean {
+    for (const value of this.threads.values()) if (value === thread) return true;
+    return false;
+  }
+
+  // The review's temporary checkout, if it has one.
+  checkout(): string | undefined {
+    if (this.repo && worktrees.isTemporary(this.repo)) return this.repo;
+    const recorded = this.context.globalState.get<string>(`worktree:${this.backend.dir}`);
+    return recorded && worktrees.isTemporary(recorded) ? recorded : undefined;
+  }
+
+  async cleanUp(ask = true): Promise<void> {
+    const tree = this.checkout();
+    if (!tree) {
+      if (ask) void vscode.window.showInformationMessage(`Review: ${this.name} has no temporary checkout.`);
+      return;
+    }
+    if (ask) {
+      const answer = await vscode.window.showWarningMessage(`Remove the temporary checkout of ${this.name}?`,
+        { modal: true, detail: `${tree}\n\nLocal changes in it are lost. A window showing it closes.` }, "Remove");
+      if (answer !== "Remove") return;
+    }
+    await removeCheckout(this.context, tree);
+  }
+
+  async post(cleanUp = false): Promise<void> {
+    this.cleanUpAfterPost = cleanUp;
+    this.chat = await this.backend.ask("Post the review.", "post");
+    await this.nudge();
+    this.pollWhilePending();
+    this.changed.fire();
+  }
+
+  // Without a listener in the session, tell the session itself; it then takes the question
+  // with --wait --once, so chat.jsonl stays the one record and the page sees the same thing.
+  private async nudge(): Promise<void> {
+    const config = vscode.workspace.getConfiguration("review");
+    if (config.get<string>("agent") !== "opencode" || this.chat.listening) return;
+    const session = await this.session();
+    if (!session) {
+      void vscode.window.showWarningMessage("Review: no opencode session chosen; the question waits for a listener.");
+      return;
+    }
+    const script = scriptPath();
+    const text = `A question is waiting in the VS Code review panel for ${this.backend.dir}. Run\n\n`
+      + `python3 -I ${script} --wait ${this.backend.dir} --once --timeout 5\n\nand follow what it prints.`;
+    await opencode.prompt(config.get<string>("opencode") || "opencode", session, text);
+  }
+
+  async session(choose = false): Promise<string | undefined> {
+    const key = `session:${this.backend.dir}`;
+    const recorded = this.recordedSession();
+    if (recorded && !choose) return recorded;
+    const known = this.context.globalState.get<string>(key);
+    if (known && !choose) return known;
+    const command = vscode.workspace.getConfiguration("review").get<string>("opencode") || "opencode";
+    const list = await opencode.sessions(command);
+    const updated = (s: opencode.Session) => s.time?.updated || s.time?.created || 0;
+    list.sort((a, b) => updated(b) - updated(a));
+    const here = list.filter((s) => s.location?.directory === this.repo);
+    let picked: string | undefined = choose ? undefined : await this.guess();
+    if (!choose && !picked && here.length === 1) picked = here[0].id;
+    if (!picked && !choose) {
+      // Automatic attempts do not ask; the user picks when they ask for the terminal or a session.
+      return undefined;
+    }
+    if (!picked) {
+      const item = await vscode.window.showQuickPick(
+        [...here, ...list.filter((s) => !here.includes(s))].map((s) => ({
+          label: s.title || s.id,
+          description: s.location?.directory || "",
+          detail: `${s.id}, updated ${new Date(updated(s)).toLocaleString()}`,
+          id: s.id,
+        })),
+        { title: `opencode session that runs the review of ${this.name}`, matchOnDescription: true },
+      );
+      picked = item?.id;
+    }
+    if (picked) await this.context.globalState.update(key, picked);
+    this.changed.fire();
+    return picked;
+  }
+
+  // A review older than .review-agent.json: the newest top-level session named after the PR
+  // ("PR #123 review"), as the review skill titles them.
+  private async guess(): Promise<string | undefined> {
+    const number = this.target && !this.target.local ? this.target.number : "";
+    if (!number) return undefined;
+    const command = vscode.workspace.getConfiguration("review").get<string>("opencode") || "opencode";
+    const updated = (s: opencode.Session) => s.time?.updated || s.time?.created || 0;
+    const named = (await opencode.sessions(command, `#${number}`))
+      .filter((s) => new RegExp(`#${number}(?!\\d)`).test(s.title || "") && !/superficial/i.test(s.title || ""))
+      .sort((a, b) => updated(b) - updated(a));
+    return named[0]?.id;
+  }
+
+  // review_app.py records the opencode session that started the page, so the extension
+  // connects to the agent without asking.
+  recordedSession(): string | undefined {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(this.backend.dir, ".review-agent.json"), "utf-8"));
+      return typeof data.opencode === "string" && data.opencode ? data.opencode : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  sessionId(): string | undefined {
+    return this.recordedSession() || this.context.globalState.get<string>(`session:${this.backend.dir}`);
+  }
+
+  private pollWhilePending(): void {
+    const pending = this.chat.answering || this.chat.queued > 0;
+    if (pending && !this.polling) {
+      // chat.jsonl is watched too, but a watcher outside the workspace can miss appends.
+      this.polling = setInterval(() => this.schedule(), 2000);
+    } else if (!pending && this.polling) {
+      clearInterval(this.polling);
+      this.polling = undefined;
+    }
+  }
+
+  async addComment(reply: vscode.CommentReply): Promise<void> {
+    const filePath = this.pathOf(reply.thread.uri);
+    const range = reply.thread.range;
+    if (!filePath || !range) throw new Error("a comment needs lines of the diff's new side");
+    const comments = this.state?.comments;
+    if (!comments) throw new Error("this review has no comments.md");
+    this.state = await this.backend.save({ comments: { version: comments.version, adds: [{
+      path: filePath, start: range.start.line + 1, end: range.end.line + 1, body: reply.text,
+    }] } });
+    reply.thread.dispose();
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  async saveDraft(note: Note): Promise<void> {
+    const comments = this.state?.comments;
+    if (!comments) return;
+    const body = typeof note.body === "string" ? note.body : note.body.value;
+    this.state = await this.backend.save({ comments: { version: comments.version, edits: { [note.key]: body } } });
+    note.mode = vscode.CommentMode.Preview;
+    this.signatures.clear();
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  async deleteDraft(note: Note): Promise<void> {
+    const comments = this.state?.comments;
+    if (!comments) return;
+    const answer = await vscode.window.showWarningMessage(`Delete draft comment ${note.key}?`, { modal: true }, "Delete");
+    if (answer !== "Delete") return;
+    this.state = await this.backend.save({ comments: { version: comments.version, deletes: [note.key] } });
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  edit(note: Note, editing: boolean): void {
+    if (!note.thread) return;
+    note.body = editing ? note.savedBody : note.display;
+    note.mode = editing ? vscode.CommentMode.Editing : vscode.CommentMode.Preview;
+    note.thread.comments = [...note.thread.comments];
+  }
+
+  private threadDraft(thread: vscode.CommentThread): ThreadDraft | undefined {
+    const id = thread.contextValue?.startsWith("mine:") ? thread.contextValue.slice(5) : undefined;
+    return this.state?.threads?.items.find((item) => item.id === id);
+  }
+
+  async saveReply(reply: vscode.CommentReply): Promise<void> {
+    const draft = this.threadDraft(reply.thread);
+    const threads = this.state?.threads;
+    if (!draft || !threads) return;
+    this.state = await this.backend.save({ threads: { version: threads.version,
+      actions: { [draft.id]: { resolve: draft.resolve, reply: reply.text.trim() } } } });
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  async useSuggestion(thread: vscode.CommentThread): Promise<void> {
+    const draft = this.threadDraft(thread);
+    const threads = this.state?.threads;
+    if (!draft || !threads || !draft.suggestion) {
+      void vscode.window.showInformationMessage("Review: this thread has no suggested reply.");
+      return;
+    }
+    this.state = await this.backend.save({ threads: { version: threads.version,
+      actions: { [draft.id]: { resolve: draft.resolve, reply: draft.suggestion } } } });
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  async toggleResolve(thread: vscode.CommentThread): Promise<void> {
+    const draft = this.threadDraft(thread);
+    const threads = this.state?.threads;
+    if (!draft || !threads) return;
+    this.state = await this.backend.save({ threads: { version: threads.version,
+      actions: { [draft.id]: { resolve: !draft.resolve, reply: draft.reply } } } });
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  draftThreadPath(item: DraftComment): string | undefined {
+    return lines(item.location)?.path;
+  }
+
+  githubThreadsFor(filePath: string): GhThread[] {
+    return (this.github.pr?.threads || []).filter((thread) => thread.path === filePath);
+  }
+}
+
+const channel = vscode.window.createOutputChannel("Review");
+
+const LOG = path.join(process.env.XDG_CACHE_HOME || path.join(process.env.HOME || "", ".cache"), "review", "vscode.log");
+
+export function log(line: string): void {
+  const entry = `${new Date().toISOString()} [${process.pid}] ${line}`;
+  channel.appendLine(entry);
+  fs.promises.mkdir(path.dirname(LOG), { recursive: true })
+    .then(() => fs.promises.appendFile(LOG, entry + "\n")).catch(() => undefined);
+}
+
+// Remove a temporary checkout, and the window showing it when that is this one.
+export async function removeCheckout(context: vscode.ExtensionContext, tree: string): Promise<void> {
+  const mine = (vscode.workspace.workspaceFolders || []).some((folder) => folder.uri.fsPath === tree);
+  await worktrees.remove(tree);
+  await context.globalState.update(`folderReview:${tree}`, undefined);
+  log(`removed checkout ${tree}`);
+  if (mine) await vscode.commands.executeCommand("workbench.action.closeWindow");
+}
+
+// The review_app.py the extension runs: the setting, else the copy bundled with the extension.
+export function scriptPath(): string {
+  const configured = vscode.workspace.getConfiguration("review").get<string>("script") || "";
+  return configured ? resolveHome(configured) : path.join(__dirname, "..", "python", "review_app.py");
+}
+
+export function resolveHome(value: string): string {
+  return value.startsWith("~/") ? path.join(process.env.HOME || "", value.slice(2)) : value;
+}
+
+export { Note };
