@@ -6,7 +6,7 @@ export interface Hunk { header: string; rows: Row[] }
 export interface DiffFile { path: string; old: string; status: string; hunks: Hunk[]; head?: Record<string, number> }
 
 export interface DraftComment {
-  n: string; location: string; context: string; body: string; posted?: string;
+  n: string; location: string; context: string; body: string; posted?: string; staged: boolean;
   cites?: { label: string; path: string; lines: string }[];
 }
 export interface ThreadDraft {
@@ -19,7 +19,7 @@ export interface PrInfo {
   additions: number | null; deletions: number | null; description: string; summary: string;
 }
 export interface State {
-  comments: Section<DraftComment> | null;
+  comments: (Section<DraftComment> & { hidden: string[] }) | null;
   threads: Section<ThreadDraft> | null;
   pr: PrInfo | null;
   diff: { version: string } | null;

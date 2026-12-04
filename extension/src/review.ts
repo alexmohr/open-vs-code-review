@@ -84,10 +84,10 @@ function normal(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
-type Mark = "draft" | "not addressed" | "partly" | "addressed" | "answered" | "open" | "resolved";
+type Mark = "draft" | "staged" | "not addressed" | "partly" | "addressed" | "answered" | "open";
 const MARK_COLOR: Record<Mark, string> = {
-  draft: "#1f6feb", "not addressed": "#f14c4c", partly: "#cca700", addressed: "#3fb950",
-  answered: "#3794ff", open: "#d29922", resolved: "#6e7781",
+  draft: "#1f6feb", staged: "#8957e5", "not addressed": "#f14c4c", partly: "#cca700", addressed: "#3fb950",
+  answered: "#3794ff", open: "#d29922",
 };
 
 interface Desired {
@@ -97,7 +97,6 @@ interface Desired {
   context: string;
   canReply: boolean;
   expanded: boolean;
-  resolved?: boolean;
   notes: Note[];
 }
 
@@ -171,6 +170,7 @@ export class Review implements vscode.Disposable {
     overviewRulerLane: vscode.OverviewRulerLane.Left,
   });
   private syncing?: Promise<void>;
+  private fetched = 0;
   private again = false;
 
   constructor(readonly backend: Backend, private readonly context: vscode.ExtensionContext) {
@@ -204,6 +204,11 @@ export class Review implements vscode.Disposable {
     }
     this.disposables.push(this.unseenStyle, this.boxUnseen, this.boxSeen);
     vscode.window.onDidChangeVisibleTextEditors(() => this.decorate(), null, this.disposables);
+    // Threads resolved on github.com or by the agent change no local file; reread on return.
+    vscode.window.onDidChangeWindowState((window) => {
+      if (!window.focused || !this.target || this.target.local || Date.now() - this.fetched < 30000) return;
+      void this.sync(true).catch((error) => log(`refresh: ${error.message}`));
+    }, null, this.disposables);
     // The server stops 10 minutes after the last request; a minute's ping keeps it while open.
     this.timer = setInterval(() => void this.backend.ping().catch(() => undefined), 60000);
   }
@@ -384,7 +389,11 @@ export class Review implements vscode.Disposable {
     this.posts = posts;
     this.chat = chat;
     if (withGitHub && this.target && !this.target.local) {
-      this.github = await this.backend.github().catch((error) => ({ enabled: true, error: String(error.message) }));
+      this.fetched = Date.now();
+      const github: GitHubState = await this.backend.github().catch((error) => ({ enabled: true, error: String(error.message) }));
+      // A failed reread must not take the threads already shown away.
+      if (github.error && this.github.pr) log(`github: ${github.error}`);
+      else this.github = github;
       this.seenFromViewed();
     }
     this.renderThreads();
@@ -686,6 +695,28 @@ export class Review implements vscode.Disposable {
     else await this.openRange(this.commit, head, `Since your review (${this.commit.slice(0, 7)}..${head.slice(0, 7)})`);
   }
 
+  // Resolved on GitHub, or dropped from the review in the session.
+  hidden(thread: GhThread): boolean {
+    const dropped = this.state?.comments?.hidden || [];
+    return thread.resolved || thread.comments.some((comment) => dropped.includes(comment.url));
+  }
+
+  private hiddenUrl(url: string): boolean {
+    const thread = (this.github.pr?.threads || []).find((t) => t.comments[0]?.url === url);
+    return thread ? this.hidden(thread) : !!this.state?.comments?.hidden.includes(url);
+  }
+
+  drafts(): DraftComment[] {
+    return (this.state?.comments?.items || []).filter((item) => {
+      const posted = this.posted.get(item.n);
+      return !posted || !this.hiddenUrl(posted.url);
+    });
+  }
+
+  threadDrafts(): ThreadDraft[] {
+    return (this.state?.threads?.items || []).filter((item) => !this.hiddenUrl(item.url));
+  }
+
   // GitHub threads the review's files do not list: the user's (posted or written on GitHub) and
   // everyone else's. A draft's own thread is listed with the draft.
   githubThreads(mine: boolean): { key: string; thread: GhThread }[] {
@@ -695,7 +726,7 @@ export class Review implements vscode.Disposable {
     ]);
     const viewer = this.github.pr?.viewer;
     return (this.github.pr?.threads || [])
-      .filter((t) => t.comments.length && !listed.has(t.comments[0].url))
+      .filter((t) => t.comments.length && !listed.has(t.comments[0].url) && !this.hidden(t))
       .filter((t) => (viewer ? t.comments[0].author === viewer : false) === mine)
       .map((thread) => ({ key: `gh:${thread.comments[0].url}`, thread }));
   }
@@ -703,7 +734,7 @@ export class Review implements vscode.Disposable {
   async openDiscussion(id: string, url: string): Promise<void> {
     for (const [key, thread] of this.threads) {
       const found = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url.endsWith(`#discussion_r${id}`) || c.url.endsWith(`r${id}`)));
-      if (found && thread.uri.toString() === this.rightUri(found.path).toString()
+      if (found && !this.hidden(found) && thread.uri.toString() === this.rightUri(found.path).toString()
           && thread.range?.end.line === (found.line ?? found.original ?? 0) - 1) {
         await this.revealThread(key);
         return;
@@ -825,15 +856,16 @@ export class Review implements vscode.Disposable {
     for (const item of this.state?.comments?.items || []) {
       const at = lines(item.location);
       if (!at) continue;
-      const posted = item.posted ? { url: this.threadUrl(item.posted), pending: false } : this.postedAs(at.path, at.start, at.end, item.body);
+      const posted = item.posted ? { url: this.threadUrl(item.posted), pending: false } : this.postedAs(at.path, at.start, at.end, item);
       if (posted) {
         // Once posted, the comment is the GitHub thread; a second draft thread would repeat it.
         this.posted.set(item.n, posted);
         continue;
       }
-      const note = new Note(rich(badge(`DRAFT ${item.n}`, MARK_COLOR.draft) + labelBadge(item.body), item.body, this.links, this.standards(item)),
-        { name: `Draft ${item.n}` }, "draft", "not posted", undefined, item.n, item.body);
-      this.marks.push({ uri: this.rightUri(at.path), range: new vscode.Range(at.start - 1, 0, at.end - 1, 0), kind: "draft" });
+      const kind = item.staged ? "staged" : "draft";
+      const note = new Note(rich(badge(`${kind.toUpperCase()} ${item.n}`, MARK_COLOR[kind]) + labelBadge(item.body), item.body, this.links, this.standards(item)),
+        { name: `Draft ${item.n}` }, kind, item.staged ? "staged, not posted" : "not staged", undefined, item.n, item.body);
+      this.marks.push({ uri: this.rightUri(at.path), range: new vscode.Range(at.start - 1, 0, at.end - 1, 0), kind });
       want.set(`c${item.n}`, {
         uri: this.rightUri(at.path),
         range: new vscode.Range(at.start - 1, 0, at.end - 1, 0),
@@ -846,12 +878,10 @@ export class Review implements vscode.Disposable {
     }
     const mine = new Map<string, ThreadDraft>();
     for (const item of this.state?.threads?.items || []) if (item.url) mine.set(item.url, item);
-    const seen = new Set<string>();
     for (const thread of this.github.pr?.threads || []) {
       const first = thread.comments[0];
-      if (!first || thread.side !== "RIGHT") continue;
+      if (!first || thread.side !== "RIGHT" || this.hidden(thread)) continue;
       const draft = mine.get(first.url);
-      if (draft) seen.add(draft.url);
       const line = thread.line ?? thread.original;
       if (!line || !this.file(thread.path)) continue;
       const start = thread.start ?? line;
@@ -859,7 +889,7 @@ export class Review implements vscode.Disposable {
       // were asked about its lines and stay with it.
       const lineKey = `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
       const key = draft ? draft.id : `gh:${first.url}`;
-      const state = thread.resolved ? " " + badge("RESOLVED", MARK_COLOR.resolved) : thread.outdated ? " " + badge("OUTDATED", "#57606a") : "";
+      const state = thread.outdated ? " " + badge("OUTDATED", "#57606a") : "";
       const fromDraft = new Map([...this.posted].filter(([, p]) => p.url === first.url).map(([n]) => [n, true]));
       const from = fromDraft.size ? ` (was draft ${[...fromDraft.keys()].join(", ")})` : "";
       const cited = [...fromDraft.keys()].map((n) => this.state?.comments?.items.find((item) => item.n === n))
@@ -882,17 +912,16 @@ export class Review implements vscode.Disposable {
       // The talk with the agent in its own thread below, so the GitHub thread holds only GitHub.
       const apart = vscode.workspace.getConfiguration("review").get<boolean>("agentThread", true);
       if (!apart) notes.push(...chat);
-      const kind: Mark = draft ? (draft.verdict as Mark) : thread.resolved ? "resolved" : "open";
+      const kind: Mark = draft ? (draft.verdict as Mark) : "open";
       this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
       want.set(draft ? draft.id : `gh:${first.url}`, {
         uri: this.rightUri(thread.path),
         range: new vscode.Range(start - 1, 0, line - 1, 0),
-        label: `${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}${thread.resolved ? "resolved" : "open"}${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
+        label: `${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
           .replace(/^[a-z]/, (c) => c.toUpperCase()),
         context: draft ? `mine:${draft.id}` : `other:${key}`,
         canReply: true,
-        expanded: !!draft || !thread.resolved,
-        resolved: thread.resolved,
+        expanded: true,
         notes,
       });
       if (apart && chat.length) {
@@ -913,8 +942,8 @@ export class Review implements vscode.Disposable {
   // A draft is posted when a GitHub thread on its file holds a comment with its text, as the
   // posting step writes it; or, once the user edited it there, when a thread they started on that
   // file begins within the draft's lines, at the posted commit or now.
-  private postedAs(filePath: string, start: number, end: number, body: string): { url: string; pending: boolean } | undefined {
-    const text = normal(body);
+  private postedAs(filePath: string, start: number, end: number, item: DraftComment): { url: string; pending: boolean } | undefined {
+    const text = normal(item.body);
     const threads = (this.github.pr?.threads || []).filter((thread) => thread.path === filePath && thread.comments.length);
     for (const thread of threads) {
       const comment = text ? thread.comments.find((c) => normal(c.body) === text) : undefined;
@@ -925,7 +954,7 @@ export class Review implements vscode.Disposable {
     const within = (n: number | null) => n !== null && n >= start && n <= end;
     for (const thread of threads) {
       const first = thread.comments[0];
-      if (first.author === viewer && (within(thread.original) || within(thread.line))) {
+      if (first.author === viewer && (!thread.resolved || item.staged) && (within(thread.original) || within(thread.line))) {
         return { url: first.url, pending: first.pending };
       }
     }
@@ -1051,9 +1080,7 @@ export class Review implements vscode.Disposable {
       thread.label = desired.label;
       thread.contextValue = desired.context;
       thread.canReply = desired.canReply;
-      if (desired.resolved !== undefined) {
-        thread.state = desired.resolved ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
-      }
+      if (/^(mine|other):/.test(desired.context)) thread.state = vscode.CommentThreadState.Unresolved;
       this.signatures.set(key, signature);
     }
   }
@@ -1353,12 +1380,58 @@ export class Review implements vscode.Disposable {
     this.changed.fire();
   }
 
+  async setStaged(n: string, staged?: boolean): Promise<void> {
+    const comments = this.state?.comments;
+    const item = comments?.items.find((c) => c.n === n);
+    if (!comments || !item) return;
+    if (this.editing().some((note) => note.key === n)) throw new Error("save or cancel the edit first");
+    this.state = await this.backend.save({ comments: { version: comments.version, stage: { [n]: staged ?? !item.staged } } });
+    this.renderThreads();
+    this.changed.fire();
+  }
+
+  editing(): Note[] {
+    return [...this.threads.values()].flatMap((thread) => thread.comments as readonly Note[])
+      .filter((note) => note.mode === vscode.CommentMode.Editing);
+  }
+
+  // Shortcuts get no argument, so they act on the thread whose lines hold the cursor. VS Code
+  // does not tell which comment widget has the focus.
+  private async atCursor<T>(items: (thread: vscode.CommentThread) => T[], label: (item: T) => string): Promise<T | undefined> {
+    const editor = vscode.window.activeTextEditor;
+    const line = editor?.selection.active.line;
+    const found = [...this.threads.values()]
+      .filter((thread) => thread.uri.toString() === editor?.document.uri.toString()
+        && thread.range && line !== undefined && thread.range.start.line <= line && line <= thread.range.end.line)
+      .flatMap(items);
+    if (!found.length) {
+      vscode.window.setStatusBarMessage("Review: nothing for this shortcut on the cursor's line", 3000);
+      return undefined;
+    }
+    if (found.length === 1) return found[0];
+    const picked = await vscode.window.showQuickPick(found.map((item) => ({ label: label(item), item })));
+    return picked?.item;
+  }
+
+  threadAtCursor(context: RegExp): Promise<vscode.CommentThread | undefined> {
+    return this.atCursor((thread) => context.test(thread.contextValue || "") ? [thread] : [], (thread) => thread.label || "Thread");
+  }
+
+  noteAtCursor(kind: RegExp): Promise<Note | undefined> {
+    return this.atCursor((thread) => {
+      const notes = (thread.comments as readonly Note[]).filter((note) => kind.test(note.contextValue));
+      // Of several answers in one thread, the newest is the one to post.
+      return kind.test("answer") ? notes.slice(-1) : notes;
+    }, (note) => `${note.author.name}: ${note.savedBody.split("\n")[0]}`);
+  }
+
   async saveDraft(note: Note): Promise<void> {
     const comments = this.state?.comments;
     if (!comments) return;
     const body = typeof note.body === "string" ? note.body : note.body.value;
     this.state = await this.backend.save({ comments: { version: comments.version, edits: { [note.key]: body } } });
     note.mode = vscode.CommentMode.Preview;
+    void vscode.commands.executeCommand("setContext", "review.editing", this.editing().length > 0);
     this.signatures.clear();
     this.renderThreads();
     this.changed.fire();
@@ -1379,6 +1452,7 @@ export class Review implements vscode.Disposable {
     note.body = editing ? note.savedBody : note.display;
     note.mode = editing ? vscode.CommentMode.Editing : vscode.CommentMode.Preview;
     note.thread.comments = [...note.thread.comments];
+    void vscode.commands.executeCommand("setContext", "review.editing", this.editing().length > 0);
   }
 
   private threadDraft(thread: vscode.CommentThread): ThreadDraft | undefined {

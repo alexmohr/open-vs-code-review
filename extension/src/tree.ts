@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { Review, VERDICT_THEME } from "./review";
 
 type Node =
-  | { kind: "group"; id: "files" | "unposted" | "pending" | "posted" | "threads" | "others" | "commits" }
+  | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "threads" | "others" | "commits" }
   | { kind: "overview" }
   | { kind: "all" }
   | { kind: "since" }
@@ -36,10 +36,10 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       if (review.allSpans("pr").length) groups.push({ kind: "continue" });
       if (review.prHead() && review.prHead() !== review.commit) groups.push({ kind: "since" });
       groups.push({ kind: "group", id: "files" });
-      for (const id of ["unposted", "pending", "posted"] as const) {
+      for (const id of ["staged", "unposted", "pending", "posted"] as const) {
         if (this.comments(id).length) groups.push({ kind: "group", id });
       }
-      if (review.state?.threads || review.githubThreads(true).length) groups.push({ kind: "group", id: "threads" });
+      if (review.threadDrafts().length || review.githubThreads(true).length) groups.push({ kind: "group", id: "threads" });
       if (review.githubThreads(false).length) groups.push({ kind: "group", id: "others" });
       if (review.github.enabled) groups.push({ kind: "group", id: "commits" });
       return groups;
@@ -51,11 +51,11 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     }
     if (node.kind !== "group") return [];
     if (node.id === "files") return this.level("");
-    if (node.id === "unposted" || node.id === "pending" || node.id === "posted") {
+    if (node.id === "staged" || node.id === "unposted" || node.id === "pending" || node.id === "posted") {
       return this.comments(node.id).map((item) => ({ kind: "draft", n: item.n }));
     }
     if (node.id === "threads") {
-      return [...(review.state?.threads?.items || []).map((item): Node => ({ kind: "thread", id: item.id })),
+      return [...review.threadDrafts().map((item): Node => ({ kind: "thread", id: item.id })),
         ...review.githubThreads(true).map(({ key }): Node => ({ kind: "ghthread", key }))];
     }
     if (node.id === "others") return review.githubThreads(false).map(({ key }) => ({ kind: "ghthread", key }));
@@ -94,11 +94,11 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     return [...folders, ...files];
   }
 
-  private comments(state: "unposted" | "pending" | "posted") {
+  private comments(state: "staged" | "unposted" | "pending" | "posted") {
     const review = this.review!;
-    return (review.state?.comments?.items || []).filter((item) => {
+    return review.drafts().filter((item) => {
       const posted = review.posted.get(item.n);
-      return state === "unposted" ? !posted : state === "pending" ? !!posted?.pending : !!posted && !posted.pending;
+      return state === "staged" ? !posted && item.staged : state === "unposted" ? !posted && !item.staged : state === "pending" ? !!posted?.pending : !!posted && !posted.pending;
     });
   }
 
@@ -130,15 +130,16 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       case "group": {
         const counts = {
           files: ["Changed files", review.files.length],
-          unposted: ["Not posted", this.comments("unposted").length],
+          staged: ["Staged", this.comments("staged").length],
+          unposted: ["Not staged", this.comments("unposted").length],
           pending: ["Pending on GitHub", this.comments("pending").length],
           posted: ["Posted", this.comments("posted").length],
-          threads: ["Your threads", (review.state?.threads?.items.length || 0) + review.githubThreads(true).length],
+          threads: ["Your threads", review.threadDrafts().length + review.githubThreads(true).length],
           others: ["Other threads", review.githubThreads(false).length],
           commits: ["Commits", review.github.pr?.commits.length || 0],
         } as const;
         const [label, count] = counts[node.id];
-        const open = node.id === "files" || node.id === "unposted" || node.id === "pending";
+        const open = node.id === "files" || node.id === "staged" || node.id === "unposted" || node.id === "pending";
         const item = new vscode.TreeItem(label, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         item.description = String(count);
         if (node.id === "files") {
@@ -146,7 +147,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           if (total) item.description = `${count} files, ${total - review.unseen("pr")}/${total} hunks seen`;
         }
         item.id = `group:${node.id}`;
-        const icon = { unposted: ["comment-draft", "charts.blue"], pending: ["cloud-upload", "charts.yellow"], posted: ["pass-filled", "charts.green"] } as Record<string, string[]>;
+        const icon = { staged: ["check", "charts.purple"], unposted: ["comment-draft", "charts.blue"], pending: ["cloud-upload", "charts.yellow"], posted: ["pass-filled", "charts.green"] } as Record<string, string[]>;
         if (icon[node.id]) item.iconPath = new vscode.ThemeIcon(icon[node.id][0], new vscode.ThemeColor(icon[node.id][1]));
         return item;
       }
@@ -158,8 +159,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.id = `file:${node.path}`;
         item.contextValue = "file";
         item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
-        const drafts = (review.state?.comments?.items || []).filter((c) => review.draftThreadPath(c) === node.path).length;
-        const threads = review.githubThreadsFor(node.path).length;
+        const drafts = review.drafts().filter((c) => review.draftThreadPath(c) === node.path).length;
+        const threads = review.githubThreadsFor(node.path).filter((thread) => !review.hidden(thread)).length;
         const seen = review.github.seen?.[node.path];
         const notes = [LETTER[file.status] || "M"];
         if (drafts) notes.push(`${drafts} draft${drafts > 1 ? "s" : ""}`);
@@ -191,12 +192,13 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const first = (draft?.body || "").split("\n").find((line) => line.trim()) || "";
         const item = new vscode.TreeItem(`${node.n}. ${first}`);
         item.id = `draft:${node.n}`;
-        item.contextValue = review.posted.has(node.n) ? "postedDraft" : "unpostedDraft";
+        item.contextValue = review.posted.has(node.n) ? "postedDraft" : draft?.staged ? "stagedDraft" : "unpostedDraft";
         const posted = review.posted.get(node.n);
         item.description = draft?.location || "";
         item.tooltip = new vscode.MarkdownString(draft?.body || "");
         item.iconPath = posted
           ? new vscode.ThemeIcon(posted.pending ? "cloud-upload" : "pass-filled", new vscode.ThemeColor(posted.pending ? "charts.yellow" : "charts.green"))
+          : draft?.staged ? new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.purple"))
           : new vscode.ThemeIcon("comment-draft", new vscode.ThemeColor("charts.blue"));
         item.command = { command: "review.openThread", title: "Go to Comment", arguments: [`c${node.n}`] };
         return item;
@@ -261,10 +263,9 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const line = thread ? thread.line ?? thread.original : null;
         const item = new vscode.TreeItem((first?.body || "").split("\n")[0].slice(0, 80) || node.key);
         item.id = `ghthread:${node.key}`;
-        item.description = `${thread ? `${path.basename(thread.path)}:${line ?? "?"}` : ""}${first?.pending ? ", pending" : ""}${thread?.resolved ? ", resolved" : ""}${thread?.outdated ? ", outdated" : ""}${first ? ` - ${first.author}` : ""}`;
+        item.description = `${thread ? `${path.basename(thread.path)}:${line ?? "?"}` : ""}${first?.pending ? ", pending" : ""}${thread?.outdated ? ", outdated" : ""}${first ? ` - ${first.author}` : ""}`;
         item.tooltip = new vscode.MarkdownString(thread?.comments.map((c) => `**${c.author}**: ${c.body}`).join("\n\n---\n\n") || "");
-        item.iconPath = thread?.resolved ? new vscode.ThemeIcon("pass", new vscode.ThemeColor("charts.green"))
-          : first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
+        item.iconPath = first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
           : new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("charts.blue"));
         item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.key, first?.url] };
         return item;

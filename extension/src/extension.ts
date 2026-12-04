@@ -108,6 +108,29 @@ export function activate(context: vscode.ExtensionContext): void {
     return review;
   }
 
+  // Buttons and menus pass what they were clicked on; shortcuts pass nothing.
+  function onThread<T>(kind: RegExp, run: (target: T | vscode.CommentThread) => unknown) {
+    return guard(async (target?: T) => {
+      const found = target ?? await current().threadAtCursor(kind);
+      if (found) await run(found);
+    });
+  }
+
+  function onNote(kind: RegExp, run: (note: Note) => unknown) {
+    return guard(async (note?: Note) => {
+      const found = note ?? await current().noteAtCursor(kind);
+      if (found) await run(found);
+    });
+  }
+
+  // A draft by its comment in the editor or its row in the sidebar.
+  function onDraft(run: (n: string) => unknown) {
+    return guard(async (target?: Note | { n: string }) => {
+      const found = target ?? await current().noteAtCursor(/^(draft|staged)$/);
+      if (found) await run(found instanceof Note ? found.key : found.n);
+    });
+  }
+
   function updateStatus(): void {
     if (!review) {
       status.hide();
@@ -213,7 +236,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.sinceReview", guard(() => current().openSinceReview())),
     vscode.commands.registerCommand("review.openTerminal", guard(() => current().attachTerminal(true))),
     vscode.commands.registerCommand("review.chooseSession", guard(() => current().session(true))),
-    vscode.commands.registerCommand("review.useSuggestion", guard((thread: vscode.CommentThread) => current().useSuggestion(thread))),
+    vscode.commands.registerCommand("review.useSuggestion", onThread(/^mine/, (thread) => current().useSuggestion(thread))),
     vscode.commands.registerCommand("review.openDelta", guard((node: { path: string }) => current().openDelta(node.path))),
     vscode.commands.registerCommand("review.worktree", guard(async () => {
       const dir = await current().worktree();
@@ -230,9 +253,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.post", guard(async () => {
       const r = current();
       const buttons = r.checkout() ? ["Post", "Post and Clean Up"] : ["Post"];
+      const open = r.drafts().filter((item) => !r.posted.has(item.n));
+      const unstaged = open.filter((item) => !item.staged).map((item) => item.n);
+      const staged = open.length - unstaged.length;
+      const detail = [
+        unstaged.length ? `Warning: not staged, so NOT posted: comment ${unstaged.join(", ")}.` : "",
+        `${staged} staged comment${staged === 1 ? "" : "s"} will be posted.`,
+        r.checkout() ? `Post and Clean Up removes the temporary checkout ${r.checkout()} once the agent reports the review posted.` : "",
+      ].filter(Boolean).join("\n\n");
       const answer = await vscode.window.showWarningMessage(
         "Ask the agent to post this review as a pending GitHub review? It is never submitted; you submit it on GitHub.",
-        { modal: true, detail: r.checkout() ? `Post and Clean Up removes the temporary checkout ${r.checkout()} once the agent reports the review posted.` : undefined },
+        { modal: true, detail },
         ...buttons);
       if (answer) await r.post(answer === "Post and Clean Up");
     })),
@@ -244,16 +275,19 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.openThread", guard(async (key: string, url?: string) => {
       const r = current();
       await r.revealThread(key);
-      if (url && !/^c\d+$/.test(key) && !(r.github.pr?.threads || []).some((t) => t.comments[0]?.url === url)) {
+      if (url && !/^c\d+$/.test(key) && !(r.github.pr?.threads || []).some((t) => t.comments[0]?.url === url && !r.hidden(t))) {
         await vscode.env.openExternal(vscode.Uri.parse(url));
       }
     })),
     vscode.commands.registerCommand("review.addComment", guard((reply: vscode.CommentReply) => current().addComment(reply))),
     vscode.commands.registerCommand("review.ask", guard((reply: vscode.CommentReply) => current().ask(reply))),
+    vscode.commands.registerCommand("review.askMore", guard((reply: vscode.CommentReply) => current().ask(reply))),
     vscode.commands.registerCommand("review.saveReply", guard((reply: vscode.CommentReply) => current().saveReply(reply))),
-    vscode.commands.registerCommand("review.toggleResolve", guard((thread: vscode.CommentThread) => current().toggleResolve(thread))),
-    vscode.commands.registerCommand("review.editComment", guard((note: Note) => current().edit(note, true))),
-    vscode.commands.registerCommand("review.cancelEdit", guard((note: Note) => current().edit(note, false))),
+    vscode.commands.registerCommand("review.toggleResolve", onThread(/^mine/, (thread) => current().toggleResolve(thread))),
+    vscode.commands.registerCommand("review.editComment", onNote(/^(draft|staged)$/, (note) => current().edit(note, true))),
+    vscode.commands.registerCommand("review.cancelEdit", guard((note?: Note) => {
+      for (const item of note ? [note] : current().editing()) current().edit(item, false);
+    })),
     vscode.commands.registerCommand("review.saveComment", guard((note: Note) => current().saveDraft(note))),
     vscode.commands.registerCommand("review.cleanUp", guard(() => current().cleanUp())),
     vscode.commands.registerCommand("review.cleanUpAll", guard(async () => {
@@ -275,22 +309,24 @@ export function activate(context: vscode.ExtensionContext): void {
         await removeCheckout(context, item.tree);
       }
     })),
-    vscode.commands.registerCommand("review.postNow", guard((target: Note | { n: string }) =>
-      current().postNow(target instanceof Note ? target.key : target.n))),
+    vscode.commands.registerCommand("review.postNow", onDraft((n) => current().postNow(n))),
+    vscode.commands.registerCommand("review.stageComment", onDraft((n) => current().setStaged(n, true))),
+    vscode.commands.registerCommand("review.unstageComment", onDraft((n) => current().setStaged(n, false))),
+    vscode.commands.registerCommand("review.toggleStaged", onDraft((n) => current().setStaged(n))),
     vscode.commands.registerCommand("review.workOnPr", guard(workOnPr)),
-    vscode.commands.registerCommand("review.fixThread", guard((target: ThreadTarget) => current().fix(target))),
+    vscode.commands.registerCommand("review.fixThread", onThread(/^(other|agent):gh:/, (target) => current().fix(target))),
     vscode.commands.registerCommand("review.fixAndCommit", guard((target: ThreadTarget) => current().fix(target, true))),
-    vscode.commands.registerCommand("review.replyOnGitHub", guard((target: ThreadTarget) => current().replyOnGitHub(target, false))),
-    vscode.commands.registerCommand("review.replyAndResolve", guard((target: ThreadTarget) => current().replyOnGitHub(target, true))),
-    vscode.commands.registerCommand("review.resolveOnGitHub", guard((target: ThreadTarget) => current().toggleResolveOnGitHub(target))),
-    vscode.commands.registerCommand("review.copyLink", guard(async (target: ThreadTarget) => {
+    vscode.commands.registerCommand("review.replyOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, false))),
+    vscode.commands.registerCommand("review.replyAndResolve", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, true))),
+    vscode.commands.registerCommand("review.resolveOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().toggleResolveOnGitHub(target))),
+    vscode.commands.registerCommand("review.copyLink", onThread(/^(other:gh:|mine:)/, async (target) => {
       await vscode.env.clipboard.writeText(current().link(target));
       vscode.window.setStatusBarMessage("Review: link copied", 2000);
     })),
     vscode.commands.registerCommand("review.openOnGitHub", guard((target: ThreadTarget) =>
       vscode.env.openExternal(vscode.Uri.parse(current().link(target))))),
-    vscode.commands.registerCommand("review.postAnswer", guard((note: Note) => current().postAnswer(note))),
-    vscode.commands.registerCommand("review.deleteComment", guard((note: Note) => current().deleteDraft(note))),
+    vscode.commands.registerCommand("review.postAnswer", onNote(/^answer$/, (note) => current().postAnswer(note))),
+    vscode.commands.registerCommand("review.deleteComment", onNote(/^(draft|staged)$/, (note) => current().deleteDraft(note))),
   );
 
   // From the agent: a PR opens in a new window on a temporary checkout of its head, removed once

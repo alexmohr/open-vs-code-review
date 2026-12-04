@@ -159,9 +159,10 @@ export class Overview implements vscode.Disposable {
     }
     if (pr?.summary) parts.push(`<h2>Summary</h2>${await render(pr.summary)}`);
     if (pr?.description) parts.push(`<h2>Description</h2>${await render(pr.description)}`);
-    const drafts = review.state?.comments?.items || [];
+    const drafts = review.drafts();
     const groups: [string, string, typeof drafts][] = [
-      ["Not posted", "#1f6feb", drafts.filter((item) => !review.posted.has(item.n))],
+      ["Staged", "#8957e5", drafts.filter((item) => !review.posted.has(item.n) && item.staged)],
+      ["Not staged", "#1f6feb", drafts.filter((item) => !review.posted.has(item.n) && !item.staged)],
       ["Pending on GitHub", "#cca700", drafts.filter((item) => review.posted.get(item.n)?.pending)],
       ["Posted", "#3fb950", drafts.filter((item) => review.posted.has(item.n) && !review.posted.get(item.n)!.pending)],
     ];
@@ -172,7 +173,7 @@ export class Overview implements vscode.Disposable {
         parts.push(`<div class="card" style="border-left: 3px solid ${color}"><div class="head">${link("review.openThread", [`c${item.n}`], `${item.n}. ${item.location}`)}</div>${await render(item.body)}${await context(item)}</div>`);
       }
     }
-    const threads = review.state?.threads?.items || [];
+    const threads = review.threadDrafts();
     if (threads.length) {
       parts.push(`<h2>Your threads</h2>`);
       for (const item of threads) {

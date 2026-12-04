@@ -167,42 +167,46 @@
       },
       {
         "command": "review.addComment",
-        "title": "Add Draft Comment"
+        "title": "Add Draft Comment (Cmd/Ctrl+Enter)"
       },
       {
         "command": "review.ask",
+        "title": "Ask Agent (Cmd/Ctrl+Enter)"
+      },
+      {
+        "command": "review.askMore",
         "title": "Ask Agent"
       },
       {
         "command": "review.saveReply",
-        "title": "Save Reply for Posting"
+        "title": "Save Reply for Posting (Cmd/Ctrl+Enter)"
       },
       {
         "command": "review.toggleResolve",
-        "title": "Resolve When Posting (Toggle)",
+        "title": "Resolve When Posting (Toggle) (Ctrl+Alt+R)",
         "icon": "$(checklist)"
       },
       {
         "command": "review.editComment",
-        "title": "Edit",
+        "title": "Edit (Ctrl+Alt+E)",
         "icon": "$(edit)"
       },
       {
         "command": "review.deleteComment",
-        "title": "Delete",
+        "title": "Delete (Ctrl+Alt+Backspace)",
         "icon": "$(trash)"
       },
       {
         "command": "review.saveComment",
-        "title": "Save"
+        "title": "Save (Cmd/Ctrl+Enter)"
       },
       {
         "command": "review.cancelEdit",
-        "title": "Cancel"
+        "title": "Cancel (Escape)"
       },
       {
         "command": "review.useSuggestion",
-        "title": "Use Suggested Reply",
+        "title": "Use Suggested Reply (Ctrl+Alt+U)",
         "icon": "$(lightbulb)"
       },
       {
@@ -229,8 +233,25 @@
         "icon": "$(terminal)"
       },
       {
+        "command": "review.stageComment",
+        "category": "Review",
+        "title": "Stage (read, post it) (Ctrl+Alt+S)",
+        "icon": "$(check)"
+      },
+      {
+        "command": "review.unstageComment",
+        "category": "Review",
+        "title": "Unstage (Ctrl+Alt+S)",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "review.toggleStaged",
+        "category": "Review",
+        "title": "Stage or Unstage Comment at Cursor"
+      },
+      {
         "command": "review.postNow",
-        "title": "Post Now",
+        "title": "Post Now (Ctrl+Alt+P)",
         "icon": "$(send)"
       },
       {
@@ -313,35 +334,35 @@
       },
       {
         "command": "review.fixThread",
-        "title": "Fix with Agent",
+        "title": "Fix with Agent (Ctrl+Alt+F)",
         "category": "Review",
         "icon": "$(wrench)"
       },
       {
         "command": "review.replyOnGitHub",
-        "title": "Reply on GitHub",
+        "title": "Reply on GitHub (Ctrl+Alt+C)",
         "category": "Review"
       },
       {
         "command": "review.replyAndResolve",
-        "title": "Reply and Resolve",
+        "title": "Reply and Resolve (Ctrl+Alt+Shift+C)",
         "category": "Review"
       },
       {
         "command": "review.postAnswer",
-        "title": "Post Reply on GitHub...",
+        "title": "Post Reply on GitHub... (Ctrl+Alt+Shift+P)",
         "category": "Review",
         "icon": "$(reply)"
       },
       {
         "command": "review.resolveOnGitHub",
-        "title": "Resolve or Unresolve on GitHub",
+        "title": "Resolve or Unresolve on GitHub (Ctrl+Alt+Shift+R)",
         "category": "Review",
         "icon": "$(pass)"
       },
       {
         "command": "review.copyLink",
-        "title": "Copy Link",
+        "title": "Copy Link (Ctrl+Alt+L)",
         "category": "Review",
         "icon": "$(link)"
       },
@@ -423,8 +444,13 @@
         },
         {
           "command": "review.ask",
-          "when": "commentController == review",
+          "when": "commentController == review && commentThread && !(commentThread =~ /^(new|mine)/)",
           "group": "inline@2"
+        },
+        {
+          "command": "review.askMore",
+          "group": "inline@2",
+          "when": "commentController == review && (!commentThread || commentThread =~ /^(new|mine)/)"
         },
         {
           "command": "review.fixThread",
@@ -471,18 +497,28 @@
       ],
       "comments/comment/title": [
         {
-          "command": "review.postNow",
+          "command": "review.unstageComment",
+          "when": "commentController == review && comment == staged",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.stageComment",
           "when": "commentController == review && comment == draft",
           "group": "inline@0"
         },
         {
+          "command": "review.postNow",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "group": "inline@0"
+        },
+        {
           "command": "review.editComment",
-          "when": "commentController == review && comment == draft",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/",
           "group": "inline@1"
         },
         {
           "command": "review.deleteComment",
-          "when": "commentController == review && comment == draft",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/",
           "group": "inline@2"
         },
         {
@@ -494,12 +530,12 @@
       "comments/comment/context": [
         {
           "command": "review.saveComment",
-          "when": "commentController == review && comment == draft",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/",
           "group": "inline@1"
         },
         {
           "command": "review.cancelEdit",
-          "when": "commentController == review && comment == draft",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/",
           "group": "inline@2"
         }
       ],
@@ -623,6 +659,22 @@
         {
           "command": "review.fixAndCommit",
           "when": "false"
+        },
+        {
+          "command": "review.stageComment",
+          "when": "false"
+        },
+        {
+          "command": "review.unstageComment",
+          "when": "false"
+        },
+        {
+          "command": "review.toggleStaged",
+          "when": "review.open"
+        },
+        {
+          "command": "review.askMore",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -633,7 +685,7 @@
         },
         {
           "command": "review.postNow",
-          "when": "view == review.tree && viewItem == unpostedDraft",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/",
           "group": "inline"
         },
         {
@@ -655,6 +707,16 @@
           "command": "review.markFileUnseen",
           "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
           "group": "hunks@2"
+        },
+        {
+          "command": "review.stageComment",
+          "when": "view == review.tree && viewItem == unpostedDraft",
+          "group": "inline"
+        },
+        {
+          "command": "review.unstageComment",
+          "when": "view == review.tree && viewItem == stagedDraft",
+          "group": "inline"
         }
       ],
       "editor/lineNumber/context": [
@@ -803,6 +865,71 @@
         "command": "review.nextUnseenHunk",
         "key": "ctrl+alt+n",
         "when": "review.open"
+      },
+      {
+        "command": "review.toggleStaged",
+        "key": "ctrl+alt+s",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.editComment",
+        "key": "ctrl+alt+e",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.deleteComment",
+        "key": "ctrl+alt+backspace",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.postNow",
+        "key": "ctrl+alt+p",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.useSuggestion",
+        "key": "ctrl+alt+u",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.toggleResolve",
+        "key": "ctrl+alt+r",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.replyOnGitHub",
+        "key": "ctrl+alt+c",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.resolveOnGitHub",
+        "key": "ctrl+alt+shift+r",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.fixThread",
+        "key": "ctrl+alt+f",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.copyLink",
+        "key": "ctrl+alt+l",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.postAnswer",
+        "key": "ctrl+alt+shift+p",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.cancelEdit",
+        "key": "escape",
+        "when": "review.editing && commentEditorFocused && !suggestWidgetVisible"
+      },
+      {
+        "command": "review.replyAndResolve",
+        "key": "ctrl+alt+shift+c",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
       }
     ]
   },
