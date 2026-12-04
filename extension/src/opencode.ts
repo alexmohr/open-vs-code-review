@@ -44,6 +44,28 @@ export async function sessions(command: string, search?: string): Promise<Sessio
   return list.filter((session) => !session.parentID);
 }
 
+// A new root session in `directory`, for the threads of the user's own PR.
+export async function create(command: string, title: string, directory: string): Promise<string> {
+  const out = await api(command, ["POST", "/api/session", "--data", JSON.stringify({ title, location: { directory } })]);
+  const id = out?.data?.id ?? out?.id;
+  if (typeof id !== "string") throw new Error("opencode did not return a session");
+  return id;
+}
+
+export interface Message {
+  type: string;
+  time: { created: number; completed?: number };
+  content?: { type: string; text?: string; name?: string; state?: { input?: { command?: string } } }[];
+}
+
+// The session's latest messages, oldest first.
+export async function messages(command: string, session: string, limit = 60): Promise<Message[]> {
+  if (!/^ses_[A-Za-z0-9]+$/.test(session)) throw new Error(`not an opencode session id: ${session}`);
+  const out = await api(command, ["GET", `/api/session/${session}/message?limit=${limit}`]);
+  const list: Message[] = Array.isArray(out?.data) ? out.data : [];
+  return list.sort((a, b) => a.time.created - b.time.created);
+}
+
 export async function prompt(command: string, session: string, text: string): Promise<void> {
   if (!/^ses_[A-Za-z0-9]+$/.test(session)) throw new Error(`not an opencode session id: ${session}`);
   // queue, not steer: a question waits until the session finishes what it is doing.
