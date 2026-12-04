@@ -232,7 +232,8 @@ def new_sections(src, adds, diff):
                                  crumbs=[found[c] for c in crumbs])
         number += 1
         where = f"{path}:{start}" if start == end else f"{path}:{start}-{end}"
-        out.append(f"## {number}. {where}\n\n{block}\n\n{body}\n\n")
+        # The user wrote it, so there is nothing left for them to read before it is posted.
+        out.append(br.mark_staged(f"## {number}. {where}\n\n{block}\n\n{body}\n\n", body, True))
     return out
 
 
