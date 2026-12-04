@@ -231,7 +231,16 @@ export class Review implements vscode.Disposable {
 
   // Bring the agent's session up in a terminal when no TUI shows it, so the questions asked
   // from here are answered somewhere the user can follow.
-  async attachTerminal(force = false): Promise<void> {
+  attachTerminal(force = false): Promise<void> {
+    if (force) return this.attach(true);
+    // One automatic attempt at a time, so opening and asking right away start one terminal.
+    this.attaching ??= this.attach(false).finally(() => { this.attaching = undefined; });
+    return this.attaching;
+  }
+
+  private attaching?: Promise<void>;
+
+  private async attach(force: boolean): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
     if (!force && (config.get<string>("agent") !== "opencode" || !config.get<boolean>("openTerminal"))) return;
     const session = force ? await this.session(!this.sessionId()) : this.sessionId() || await this.session();
@@ -245,7 +254,9 @@ export class Review implements vscode.Disposable {
       return;
     }
     const command = config.get<string>("opencode") || "opencode";
-    const open = await terminal.isOpen(command, session);
+    const info = await opencode.sessionInfo(command, session).catch(() => undefined);
+    const directory = info?.location?.directory && fs.existsSync(info.location.directory) ? info.location.directory : this.repo;
+    const open = await terminal.isOpen(command, session, directory);
     log(`terminal: ${session} ${open ? `already open (${open})` : "not open"}`);
     if (open && !force) return;
     if (open) {
@@ -253,8 +264,6 @@ export class Review implements vscode.Disposable {
         `The opencode session is already open (${open}).`, "Open Another Terminal");
       if (again !== "Open Another Terminal") return;
     }
-    const info = await opencode.sessionInfo(command, session).catch(() => undefined);
-    const directory = info?.location?.directory && fs.existsSync(info.location.directory) ? info.location.directory : this.repo;
     terminal.open(command, session, directory, log);
   }
 
