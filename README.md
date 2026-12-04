@@ -18,6 +18,12 @@ the PR head:
   the clause in the standard's own file;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote
   the review, and opens that session in a terminal when none shows it;
+- your own PR's review threads ("Work on My PR's Review Threads..."): discuss a thread with the
+  agent, then "Fix with Agent", which fixes it in your checkout of the PR branch, uncommitted
+  ("Fix with Agent and Commit" in the context menu commits it; it never pushes), answers in the
+  thread with a summary and drafts a reply you post with one click;
+- on a branch with an open, reviewed PR, its review threads on your files without being asked
+  (setting `review.autoOpen`), with the reviewers' avatars;
 - links to the PR open in VS Code instead of the browser;
 - the temporary checkout is removed when the window closes, or on "Clean Up".
 
@@ -55,6 +61,21 @@ npm ci
 npx vsce package
 code --install-extension "$PWD"/open-vs-code-review-*.vsix
 ```
+
+The right-click menus on comments, thread titles and the Comments panel (reply, resolve, fix,
+copy link) use proposed VS Code API. To get them, add this to `~/.vscode/argv.json` and restart
+VS Code (quit, not reload); without it everything else works, and the thread's title bar still has
+resolve, fix and copy link:
+
+```jsonc
+"enable-proposed-api": ["alexmohr.open-vs-code-review"]
+```
+
+Disable the GitHub Pull Requests extension (`github.vscode-pull-request-github`), at least in
+the workspaces you use this one in: on a checked-out PR branch both show the PR's threads on your
+files, so each appears twice. In the Extensions view, open its gear menu and choose "Disable" or
+"Disable (Workspace)". This extension does not replace its PR list, PR creation, checks or
+merging.
 
 Then ask the agent to review a PR ("review PR 123"). When the review is ready, it opens in VS Code.
 
