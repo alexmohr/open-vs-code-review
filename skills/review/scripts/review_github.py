@@ -29,15 +29,15 @@ PRUNED = os.path.join(CACHE, ".pruned")
 DAY = 86400
 
 PAGE = """query($owner: String!, $name: String!, $number: Int!) {
-  viewer { login }
+  viewer { login avatarUrl(size: 64) }
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    id
+    id author { login avatarUrl(size: 64) }
     commits(first: 100) { totalCount nodes { commit { oid messageHeadline messageBody authoredDate
-      additions deletions author { name user { login } } } } }
-    comments(first: 100) { totalCount nodes { author { login } body createdAt url } }
-    reviews(first: 100) { totalCount nodes { author { login } body state submittedAt url } }
-    reviewThreads(first: 100) { totalCount nodes { isResolved isOutdated path line startLine originalLine
-      diffSide comments(first: 100) { nodes { author { login } body createdAt url state } } } }
+      additions deletions author { name user { login avatarUrl(size: 64) } } } } }
+    comments(first: 100) { totalCount nodes { author { login avatarUrl(size: 64) } body createdAt url } }
+    reviews(first: 100) { totalCount nodes { author { login avatarUrl(size: 64) } body state submittedAt url } }
+    reviewThreads(first: 100) { totalCount nodes { id isResolved isOutdated path line startLine originalLine
+      diffSide comments(first: 100) { nodes { author { login avatarUrl(size: 64) } body createdAt url state } } } }
   } } }"""
 SHA = re.compile(r"[0-9a-f]{7,40}")
 
@@ -67,6 +67,14 @@ def write(path, data):
     with open(temporary, "w", encoding="utf-8") as out:
         json.dump(data, out, indent=1)
     os.replace(temporary, path)
+
+
+REPLY = """mutation($input: AddPullRequestReviewThreadReplyInput!) {
+  addPullRequestReviewThreadReply(input: $input) { comment { url } } }"""
+RESOLVE = """mutation($id: ID!) {
+  resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"""
+UNRESOLVE = """mutation($id: ID!) {
+  unresolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"""
 
 
 class Seen:
@@ -125,15 +133,34 @@ class Seen:
             self.save(files)
         return {path: {"state": state, "seen": files.get(path)} for path, state in states.items()}
 
+    def reply(self, thread, body, resolve=None):
+        """Publish a reply in a review thread, then resolve it (True) or reopen it (False)."""
+        url = None
+        if body.strip():
+            data = graphql(self.host, REPLY, {"input": {"pullRequestReviewThreadId": thread, "body": body}})
+            url = data["addPullRequestReviewThreadReply"]["comment"]["url"]
+        if resolve is not None:
+            graphql(self.host, RESOLVE if resolve else UNRESOLVE, {"id": thread})
+        return {"url": url, "resolved": resolve}
+
     def page(self):
         """Commits, conversation and review threads, newest data each call."""
         data = graphql(self.host, PAGE, {"owner": self.owner, "name": self.name, "number": self.number})
         pr = data["repository"]["pullRequest"]
         self.pr = pr["id"]
-        login = lambda actor: (actor or {}).get("login") or "ghost"  # noqa: E731
+        avatars = {}
+
+        def login(actor):
+            name = (actor or {}).get("login") or "ghost"
+            if (actor or {}).get("avatarUrl"):
+                avatars[name] = actor["avatarUrl"]
+            return name
+
+        login(pr.get("author"))
         commits = [{"sha": c["oid"], "title": c["messageHeadline"], "body": c["messageBody"],
                     "time": c["authoredDate"], "additions": c["additions"], "deletions": c["deletions"],
-                    "author": ((c["author"] or {}).get("user") or {}).get("login") or (c["author"] or {}).get("name") or ""}
+                    "author": login((c["author"] or {}).get("user")) if (c["author"] or {}).get("user")
+                    else (c["author"] or {}).get("name") or ""}
                    for c in (node["commit"] for node in pr["commits"]["nodes"])]
         conversation = [{"kind": "comment", "author": login(c["author"]), "body": c["body"], "time": c["createdAt"],
                          "url": c["url"]} for c in pr["comments"]["nodes"]]
@@ -142,7 +169,7 @@ class Seen:
                           "time": r["submittedAt"], "url": r["url"]}
                          for r in pr["reviews"]["nodes"] if r["state"] != "PENDING"]
         conversation.sort(key=lambda item: item["time"] or "")
-        threads = [{"path": t["path"], "line": t["line"], "start": t["startLine"], "original": t["originalLine"],
+        threads = [{"id": t["id"], "path": t["path"], "line": t["line"], "start": t["startLine"], "original": t["originalLine"],
                     "side": t["diffSide"], "resolved": t["isResolved"], "outdated": t["isOutdated"],
                     "comments": [{"author": login(c["author"]), "body": c["body"], "time": c["createdAt"],
                                   "url": c["url"], "pending": c["state"] == "PENDING"}
@@ -151,9 +178,9 @@ class Seen:
         truncated = [name for name in ("commits", "comments", "reviews", "reviewThreads")
                      if pr[name]["totalCount"] > len(pr[name]["nodes"])]
         # The user's login, so a comment can be told to be theirs after they edited it on GitHub.
-        viewer = (data.get("viewer") or {}).get("login") or ""
+        viewer = login(data.get("viewer")) if data.get("viewer") else ""
         return {"commits": commits, "conversation": conversation, "threads": threads, "truncated": truncated,
-                "viewer": viewer}
+                "viewer": viewer, "avatars": avatars}
 
     def commit(self, sha, known):
         """The diff of one commit of the PR."""
