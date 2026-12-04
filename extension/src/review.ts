@@ -98,6 +98,7 @@ interface Desired {
   canReply: boolean;
   expanded: boolean;
   notes: Note[];
+  done?: boolean;
 }
 
 export const VERDICT_COLOR: Record<string, string> = {
@@ -150,6 +151,7 @@ export class Review implements vscode.Disposable {
   private readonly styles = new Map<Mark, vscode.TextEditorDecorationType>();
   private polling?: NodeJS.Timeout;
   private seenStore?: hunks.Seen;
+  private doneStore?: hunks.Seen;
   // What changed from the reviewed commit to the PR's head, for "Since your review".
   delta?: { from: string; to: string; files: DiffFile[] };
   private deltaLoading?: string;
@@ -215,6 +217,7 @@ export class Review implements vscode.Disposable {
 
   dispose(): void {
     this.seenStore?.dispose();
+    this.doneStore?.dispose();
     clearInterval(this.timer);
     clearInterval(this.polling);
     for (const thread of this.threads.values()) thread.dispose();
@@ -524,10 +527,38 @@ export class Review implements vscode.Disposable {
   }
 
   // Hunks marked seen, per PR, shared by every review of it and every window.
+  private get storeId(): string {
+    return this.target && !this.target.local ? `${this.target.host}-${this.target.slug}-${this.target.number}` : `local-${this.backend.dir}`;
+  }
+
+  // Threads the user settled for themselves, kept here only: GitHub never hears of it. Every
+  // comment there at the time is recorded, so a later one by someone else reopens the thread.
+  private get done(): hunks.Seen {
+    if (!this.doneStore) {
+      this.doneStore = new hunks.Seen(this.storeId, "done");
+      this.doneStore.onDidChange(() => {
+        this.renderThreads();
+        this.changed.fire();
+      }, null, this.disposables);
+    }
+    return this.doneStore;
+  }
+
+  isDone(thread: GhThread): boolean {
+    const viewer = this.github.pr?.viewer;
+    return !!thread.comments.length && this.done.has(thread.comments[0].url)
+      && thread.comments.every((comment, index) => !index || comment.author === viewer || this.done.has(comment.url));
+  }
+
+  toggleDone(target: ThreadTarget): void {
+    const found = this.ghThread(threadOf(target));
+    if (!found) throw new Error("this thread is not on GitHub");
+    this.done.set(found.comments.map((comment) => comment.url), !this.isDone(found));
+  }
+
   get seen(): hunks.Seen {
     if (!this.seenStore) {
-      const id = this.target && !this.target.local ? `${this.target.host}-${this.target.slug}-${this.target.number}` : `local-${this.backend.dir}`;
-      this.seenStore = new hunks.Seen(id);
+      this.seenStore = new hunks.Seen(this.storeId);
       // Not onDidChange: that also re-renders the diff documents, which a mark does not touch.
       this.seenStore.onDidChange(() => {
         this.decorate();
@@ -720,14 +751,22 @@ export class Review implements vscode.Disposable {
   // GitHub threads the review's files do not list: the user's (posted or written on GitHub) and
   // everyone else's. A draft's own thread is listed with the draft.
   githubThreads(mine: boolean): { key: string; thread: GhThread }[] {
+    const viewer = this.github.pr?.viewer;
+    return this.unlistedThreads()
+      .filter(({ thread }) => !this.isDone(thread) && (viewer ? thread.comments[0].author === viewer : false) === mine);
+  }
+
+  doneThreads(): { key: string; thread: GhThread }[] {
+    return this.unlistedThreads().filter(({ thread }) => this.isDone(thread));
+  }
+
+  private unlistedThreads(): { key: string; thread: GhThread }[] {
     const listed = new Set([
       ...(this.state?.threads?.items || []).map((t) => t.url),
       ...[...this.posted.values()].map((p) => p.url),
     ]);
-    const viewer = this.github.pr?.viewer;
     return (this.github.pr?.threads || [])
       .filter((t) => t.comments.length && !listed.has(t.comments[0].url) && !this.hidden(t))
-      .filter((t) => (viewer ? t.comments[0].author === viewer : false) === mine)
       .map((thread) => ({ key: `gh:${thread.comments[0].url}`, thread }));
   }
 
@@ -913,16 +952,18 @@ export class Review implements vscode.Disposable {
       const apart = vscode.workspace.getConfiguration("review").get<boolean>("agentThread", true);
       if (!apart) notes.push(...chat);
       const kind: Mark = draft ? (draft.verdict as Mark) : "open";
-      this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
+      const done = this.isDone(thread);
+      if (!done) this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
       want.set(draft ? draft.id : `gh:${first.url}`, {
         uri: this.rightUri(thread.path),
         range: new vscode.Range(start - 1, 0, line - 1, 0),
-        label: `${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
+        label: `${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
           .replace(/^[a-z]/, (c) => c.toUpperCase()),
         context: draft ? `mine:${draft.id}` : `other:${key}`,
         canReply: true,
-        expanded: true,
+        expanded: !done,
         notes,
+        done,
       });
       if (apart && chat.length) {
         want.set(`agent:${key}`, {
@@ -931,8 +972,9 @@ export class Review implements vscode.Disposable {
           label: "Agent",
           context: `agent:${key}`,
           canReply: true,
-          expanded: true,
+          expanded: !done,
           notes: chat,
+          done,
         });
       }
     }
@@ -1061,7 +1103,7 @@ export class Review implements vscode.Disposable {
     }
     for (const [key, desired] of want) {
       let thread = this.threads.get(key);
-      const signature = JSON.stringify([desired.label, desired.context, desired.notes.map((n) => [n.author.name, n.savedBody, n.label])]);
+      const signature = JSON.stringify([desired.label, desired.context, !!desired.done, desired.notes.map((n) => [n.author.name, n.savedBody, n.label])]);
       if (thread && (thread.uri.toString() !== desired.uri.toString() || !thread.range?.isEqual(desired.range))) {
         thread.dispose();
         thread = undefined;
@@ -1075,12 +1117,19 @@ export class Review implements vscode.Disposable {
       }
       if (this.signatures.get(key) === signature) continue;
       if (thread.comments.some((comment) => comment.mode === vscode.CommentMode.Editing)) continue;
+      // Collapse or expand only when the mark changes, so a thread the user opened stays open.
+      if (this.signatures.has(key) && (thread.state === vscode.CommentThreadState.Resolved) !== !!desired.done) {
+        thread.collapsibleState = desired.done
+          ? vscode.CommentThreadCollapsibleState.Collapsed : vscode.CommentThreadCollapsibleState.Expanded;
+      }
       for (const note of desired.notes) note.thread = thread;
       thread.comments = desired.notes;
       thread.label = desired.label;
       thread.contextValue = desired.context;
       thread.canReply = desired.canReply;
-      if (/^(mine|other):/.test(desired.context)) thread.state = vscode.CommentThreadState.Unresolved;
+      if (/^(mine|other|agent):/.test(desired.context)) {
+        thread.state = desired.done ? vscode.CommentThreadState.Resolved : vscode.CommentThreadState.Unresolved;
+      }
       this.signatures.set(key, signature);
     }
   }

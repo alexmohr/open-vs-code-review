@@ -88,8 +88,8 @@ export class Seen {
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
 
-  constructor(id: string) {
-    const root = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "review", "hunks");
+  constructor(id: string, kind = "hunks") {
+    const root = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "review", kind);
     this.file = path.join(root, `${id.replace(/[^A-Za-z0-9._-]+/g, "_")}.json`);
     this.reload();
   }

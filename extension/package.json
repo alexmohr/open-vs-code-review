@@ -434,10 +434,22 @@
         "icon": "$(reply)"
       },
       {
+        "command": "review.toggleDone",
+        "title": "Done for Me, Not on GitHub (Ctrl+Alt+D)",
+        "category": "Review",
+        "icon": "$(check)"
+      },
+      {
         "command": "review.resolveOnGitHub",
         "title": "Resolve or Unresolve on GitHub (Ctrl+Alt+Shift+R)",
         "category": "Review",
         "icon": "$(pass)"
+      },
+      {
+        "command": "review.toggleDone.mac",
+        "title": "Done for Me, Not on GitHub (\u2303\u2325D)",
+        "category": "Review",
+        "icon": "$(check)"
       },
       {
         "command": "review.resolveOnGitHub.mac",
@@ -621,8 +633,18 @@
           "group": "inline"
         },
         {
+          "command": "review.toggleDone",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline"
+        },
+        {
           "command": "review.resolveOnGitHub",
           "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline"
         },
         {
@@ -831,6 +853,10 @@
           "when": "false"
         },
         {
+          "command": "review.toggleDone",
+          "when": "false"
+        },
+        {
           "command": "review.resolveOnGitHub",
           "when": "false"
         },
@@ -924,6 +950,10 @@
         },
         {
           "command": "review.postAnswer.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.toggleDone.mac",
           "when": "false"
         },
         {
@@ -1033,9 +1063,19 @@
           "group": "1_reply@2"
         },
         {
+          "command": "review.toggleDone",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@4"
+        },
+        {
           "command": "review.resolveOnGitHub",
           "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
           "group": "1_reply@3"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
+          "group": "1_reply@4"
         },
         {
           "command": "review.resolveOnGitHub.mac",
@@ -1095,9 +1135,19 @@
           "group": "1_reply@2"
         },
         {
+          "command": "review.toggleDone",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@4"
+        },
+        {
           "command": "review.resolveOnGitHub",
           "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
           "group": "1_reply@3"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
+          "group": "1_reply@4"
         },
         {
           "command": "review.resolveOnGitHub.mac",
@@ -1167,9 +1217,19 @@
           "group": "1_reply@2"
         },
         {
+          "command": "review.toggleDone",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@4"
+        },
+        {
           "command": "review.resolveOnGitHub",
           "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
           "group": "1_reply@3"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
+          "group": "1_reply@4"
         },
         {
           "command": "review.resolveOnGitHub.mac",
@@ -1252,6 +1312,11 @@
       {
         "command": "review.replyOnGitHub",
         "key": "ctrl+alt+c",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.toggleDone",
+        "key": "ctrl+alt+d",
         "when": "review.open && editorTextFocus && !commentEditorFocused"
       },
       {

@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { Review, VERDICT_THEME } from "./review";
 
 type Node =
-  | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "threads" | "others" | "commits" }
+  | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "threads" | "others" | "done" | "commits" }
   | { kind: "overview" }
   | { kind: "all" }
   | { kind: "since" }
@@ -41,6 +41,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       }
       if (review.threadDrafts().length || review.githubThreads(true).length) groups.push({ kind: "group", id: "threads" });
       if (review.githubThreads(false).length) groups.push({ kind: "group", id: "others" });
+      if (review.doneThreads().length) groups.push({ kind: "group", id: "done" });
       if (review.github.enabled) groups.push({ kind: "group", id: "commits" });
       return groups;
     }
@@ -59,6 +60,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         ...review.githubThreads(true).map(({ key }): Node => ({ kind: "ghthread", key }))];
     }
     if (node.id === "others") return review.githubThreads(false).map(({ key }) => ({ kind: "ghthread", key }));
+    if (node.id === "done") return review.doneThreads().map(({ key }) => ({ kind: "ghthread", key }));
     if (review.github.error) return [{ kind: "note", text: review.github.error }];
     return (review.github.pr?.commits || []).map((commit) => ({ kind: "commit", sha: commit.sha, title: commit.title }));
   }
@@ -136,6 +138,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           posted: ["Posted", this.comments("posted").length],
           threads: ["Your threads", review.threadDrafts().length + review.githubThreads(true).length],
           others: ["Other threads", review.githubThreads(false).length],
+          done: ["Done for you", review.doneThreads().length],
           commits: ["Commits", review.github.pr?.commits.length || 0],
         } as const;
         const [label, count] = counts[node.id];
@@ -160,7 +163,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.contextValue = "file";
         item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
         const drafts = review.drafts().filter((c) => review.draftThreadPath(c) === node.path).length;
-        const threads = review.githubThreadsFor(node.path).filter((thread) => !review.hidden(thread)).length;
+        const threads = review.githubThreadsFor(node.path).filter((thread) => !review.hidden(thread) && !review.isDone(thread)).length;
         const seen = review.github.seen?.[node.path];
         const notes = [LETTER[file.status] || "M"];
         if (drafts) notes.push(`${drafts} draft${drafts > 1 ? "s" : ""}`);
@@ -207,7 +210,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const thread = review.state?.threads?.items.find((t) => t.id === node.id);
         const item = new vscode.TreeItem(`${node.id} ${thread?.finding || ""}`);
         item.id = `thread:${node.id}`;
-        item.description = `${thread?.verdict || ""}${thread?.resolve ? ", resolve" : ""}${thread?.reply ? ", reply" : ""}`;
+        const found = (review.github.pr?.threads || []).find((t) => t.comments[0]?.url === thread?.url);
+        item.description = `${found && review.isDone(found) ? "done for you, " : ""}${thread?.verdict || ""}${thread?.resolve ? ", resolve" : ""}${thread?.reply ? ", reply" : ""}`;
         item.tooltip = new vscode.MarkdownString(thread?.body || "");
         const icon = { addressed: "pass-filled", partly: "circle-large-outline", answered: "comment-discussion" }[thread?.verdict || ""] || "error";
         item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(VERDICT_THEME[thread?.verdict || ""] || "foreground"));
@@ -257,7 +261,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         return item;
       }
       case "ghthread": {
-        const found = review.githubThreads(true).concat(review.githubThreads(false)).find((t) => t.key === node.key);
+        const found = review.githubThreads(true).concat(review.githubThreads(false), review.doneThreads()).find((t) => t.key === node.key);
         const thread = found?.thread;
         const first = thread?.comments[0];
         const line = thread ? thread.line ?? thread.original : null;
@@ -265,7 +269,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.id = `ghthread:${node.key}`;
         item.description = `${thread ? `${path.basename(thread.path)}:${line ?? "?"}` : ""}${first?.pending ? ", pending" : ""}${thread?.outdated ? ", outdated" : ""}${first ? ` - ${first.author}` : ""}`;
         item.tooltip = new vscode.MarkdownString(thread?.comments.map((c) => `**${c.author}**: ${c.body}`).join("\n\n---\n\n") || "");
-        item.iconPath = first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
+        item.iconPath = thread && review.isDone(thread) ? new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.green"))
+          : first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
           : new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("charts.blue"));
         item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.key, first?.url] };
         return item;
