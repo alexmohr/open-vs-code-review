@@ -197,7 +197,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.id = `draft:${node.n}`;
         item.contextValue = review.posted.has(node.n) ? "postedDraft" : draft?.staged ? "stagedDraft" : "unpostedDraft";
         const posted = review.posted.get(node.n);
-        item.description = draft?.location || "";
+        const onGitHub = posted && (review.github.pr?.threads || []).find((t) => t.comments[0]?.url === posted.url);
+        item.description = `${onGitHub && review.isDone(onGitHub) ? "done for you, " : ""}${draft?.location || ""}`;
         item.tooltip = new vscode.MarkdownString(draft?.body || "");
         item.iconPath = posted
           ? new vscode.ThemeIcon(posted.pending ? "cloud-upload" : "pass-filled", new vscode.ThemeColor(posted.pending ? "charts.yellow" : "charts.green"))
@@ -210,6 +211,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const thread = review.state?.threads?.items.find((t) => t.id === node.id);
         const item = new vscode.TreeItem(`${node.id} ${thread?.finding || ""}`);
         item.id = `thread:${node.id}`;
+        item.contextValue = "draftThread";
         const found = (review.github.pr?.threads || []).find((t) => t.comments[0]?.url === thread?.url);
         item.description = `${found && review.isDone(found) ? "done for you, " : ""}${thread?.verdict || ""}${thread?.resolve ? ", resolve" : ""}${thread?.reply ? ", reply" : ""}`;
         item.tooltip = new vscode.MarkdownString(thread?.body || "");
@@ -267,6 +269,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const line = thread ? thread.line ?? thread.original : null;
         const item = new vscode.TreeItem((first?.body || "").split("\n")[0].slice(0, 80) || node.key);
         item.id = `ghthread:${node.key}`;
+        item.contextValue = "ghThread";
         item.description = `${thread ? `${path.basename(thread.path)}:${line ?? "?"}` : ""}${first?.pending ? ", pending" : ""}${thread?.outdated ? ", outdated" : ""}${first ? ` - ${first.author}` : ""}`;
         item.tooltip = new vscode.MarkdownString(thread?.comments.map((c) => `**${c.author}**: ${c.body}`).join("\n\n---\n\n") || "");
         item.iconPath = thread && review.isDone(thread) ? new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.green"))

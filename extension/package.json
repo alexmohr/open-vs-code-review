@@ -435,7 +435,7 @@
       },
       {
         "command": "review.toggleDone",
-        "title": "Done for Me, Not on GitHub (Ctrl+Alt+D)",
+        "title": "Done for Me / Undo (Ctrl+Alt+D)",
         "category": "Review",
         "icon": "$(check)"
       },
@@ -447,7 +447,7 @@
       },
       {
         "command": "review.toggleDone.mac",
-        "title": "Done for Me, Not on GitHub (\u2303\u2325D)",
+        "title": "Done for Me / Undo (\u2303\u2325D)",
         "category": "Review",
         "icon": "$(check)"
       },
@@ -599,6 +599,16 @@
           "command": "review.replyAndResolve.mac",
           "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline@5"
+        },
+        {
+          "command": "review.toggleDone",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline@6"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
+          "group": "inline@6"
         }
       ],
       "comments/commentThread/title": [
@@ -1020,6 +1030,86 @@
           "command": "review.unstageComment.mac",
           "when": "view == review.tree && viewItem == stagedDraft && isMac",
           "group": "inline"
+        },
+        {
+          "command": "review.toggleDone",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.replyOnGitHub",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyAndResolve",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.toggleDone",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "1_reply@4"
+        },
+        {
+          "command": "review.toggleDone.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "1_reply@4"
+        },
+        {
+          "command": "review.resolveOnGitHub",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.fixThread",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|postedDraft)$/ && !isMac",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|postedDraft)$/ && isMac",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.copyLink",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && !isMac",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/ && isMac",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.openOnGitHub",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|draftThread|postedDraft)$/",
+          "group": "3_link@2"
+        },
+        {
+          "command": "review.fixAndCommit",
+          "when": "view == review.tree && viewItem =~ /^(ghThread|postedDraft)$/",
+          "group": "2_agent@1"
         }
       ],
       "editor/lineNumber/context": [

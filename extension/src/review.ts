@@ -19,13 +19,20 @@ export { parseTarget };
 
 export const SCHEME = "review-file";
 
-export type ThreadTarget = vscode.CommentThread | vscode.CommentReply | Note;
+// A sidebar row that stands for a GitHub thread, which need not have one in the editor.
+export type ThreadRow = { kind: "ghthread"; key: string } | { kind: "thread"; id: string } | { kind: "draft"; n: string };
+
+export type ThreadTarget = vscode.CommentThread | vscode.CommentReply | Note | ThreadRow;
+
+function isRow(target: ThreadTarget): target is ThreadRow {
+  return "kind" in target;
+}
 
 function isReply(target: ThreadTarget): target is vscode.CommentReply {
   return !(target instanceof Note) && "text" in target && "thread" in target;
 }
 
-function threadOf(target: ThreadTarget): vscode.CommentThread {
+function threadOf(target: Exclude<ThreadTarget, ThreadRow>): vscode.CommentThread {
   if (target instanceof Note) {
     if (!target.thread) throw new Error("this comment is not in a thread");
     return target.thread;
@@ -551,7 +558,7 @@ export class Review implements vscode.Disposable {
   }
 
   toggleDone(target: ThreadTarget): void {
-    const found = this.ghThread(threadOf(target));
+    const found = this.targetThread(target);
     if (!found) throw new Error("this thread is not on GitHub");
     this.done.set(found.comments.map((comment) => comment.url), !this.isDone(found));
   }
@@ -1188,12 +1195,20 @@ export class Review implements vscode.Disposable {
     return (this.github.pr?.threads || []).find((t) => t.comments.length && t.comments[0].url === url);
   }
 
+  private targetThread(target: ThreadTarget): GhThread | undefined {
+    if (!isRow(target)) return this.ghThread(threadOf(target));
+    const url = target.kind === "ghthread" ? target.key.slice(3)
+      : target.kind === "draft" ? this.posted.get(target.n)?.url
+      : this.state?.threads?.items.find((item) => item.id === target.id)?.url;
+    return (this.github.pr?.threads || []).find((t) => t.comments.length && t.comments[0].url === url);
+  }
+
   // Sends a reviewer's thread to the agent to address in this window's checkout; text typed in
   // the reply box goes along as instructions.
   async fix(target: ThreadTarget, commit = false): Promise<void> {
-    const thread = threadOf(target);
-    const text = isReply(target) ? target.text.trim() : "";
-    const about = this.about(thread);
+    const text = !isRow(target) && isReply(target) ? target.text.trim() : "";
+    const found = isRow(target) ? this.targetThread(target) : undefined;
+    const about = isRow(target) ? found && `gh:${found.comments[0].url}` : this.about(threadOf(target));
     if (!about?.startsWith("gh:")) throw new Error("only a GitHub review thread can be sent to fix");
     if (!this.repo) throw new Error("no checkout to fix in");
     this.chat = await this.backend.ask(text, about, commit ? "commit" : "fix", this.repo);
@@ -1203,10 +1218,11 @@ export class Review implements vscode.Disposable {
   // Buttons pass the reply box; context menus pass a thread or one of its comments, and then the
   // reply is asked for.
   async replyOnGitHub(target: ThreadTarget, resolve: boolean): Promise<void> {
-    const found = this.ghThread(threadOf(target));
+    const found = this.targetThread(target);
     if (!found?.id) throw new Error("this thread is not on GitHub");
-    let body = isReply(target) ? target.text.trim() : "";
-    if (!isReply(target)) {
+    const typedBox = !isRow(target) && isReply(target) ? target : undefined;
+    let body = typedBox?.text.trim() || "";
+    if (!typedBox) {
       const typed = await vscode.window.showInputBox({
         title: `${resolve ? "Reply and resolve" : "Reply"}: ${found.comments[0].author} on ${found.path}`,
         prompt: resolve ? "Leave empty to only resolve" : undefined, ignoreFocusOut: true,
@@ -1220,7 +1236,7 @@ export class Review implements vscode.Disposable {
   }
 
   async toggleResolveOnGitHub(target: ThreadTarget): Promise<void> {
-    const found = this.ghThread(threadOf(target));
+    const found = this.targetThread(target);
     if (!found?.id) throw new Error("this thread is not on GitHub");
     await this.backend.reply(found.id, "", !found.resolved);
     await this.sync(true);
@@ -1229,7 +1245,7 @@ export class Review implements vscode.Disposable {
   // A comment's own link, or the thread's (its first comment's).
   link(target: ThreadTarget): string {
     if (target instanceof Note && /^https:\/\//.test(target.key)) return target.key;
-    const found = this.ghThread(threadOf(target));
+    const found = this.targetThread(target);
     if (!found) throw new Error("this thread is not on GitHub");
     return found.comments[0].url;
   }
