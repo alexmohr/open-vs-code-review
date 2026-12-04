@@ -1507,13 +1507,16 @@ export class Review implements vscode.Disposable {
     const texts: string[] = [];
     for (const message of all.filter((m) => m.time.created >= since)) {
       const content = message.content || [];
-      if (content.some((c) => /review_app\.py.* --(wait|answer)/.test(c.state?.input?.command || ""))) break;
+      if (content.some((c) => /review_app\.py.* --(wait|answer)/.test(c.state?.input?.command || ""))) {
+        texts.length = 0;
+        continue;
+      }
       if (message.type === "assistant") texts.push(...content.filter((c) => c.type === "text" && c.text).map((c) => c.text!.trim()));
     }
     if (!texts.length) return;
     const text = `${texts.join("\n\n")}\n\n_Recovered from the agent session: the agent wrote this but did not send it here._`;
     await new Promise<void>((resolve, reject) => {
-      const child = cp.execFile("python3", ["-I", scriptPath(), "--answer", this.backend.dir], { timeout: 30000 },
+      const child = cp.execFile("python3", ["-I", scriptPath(), "--answer", "--all", this.backend.dir], { timeout: 30000 },
         (error, _out, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve());
       child.stdin?.end(text);
     });

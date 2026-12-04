@@ -356,8 +356,10 @@ comment or thread they are about, and the session picks them up by listening:
 python3 -I ~/.agents/skills/review/scripts/review_app.py --wait "$D"
 ```
 
-It exits with the new questions and the commands to answer them (`--answer "$D"` reads the
-answer from stdin; it shows in VS Code) and to listen again. A question from VS Code is the
+It exits with the new questions and the commands to answer them (`--answer "$D" <question number>`
+reads the answer from stdin; it shows in VS Code in that question's thread) and to listen again.
+Answer every question on its own: when several arrive together, send one answer each, never one
+text that covers two. A question from VS Code is the
 user's message about that comment or thread: rewrite its text in `comments.md` (or the
 suggestion or reply block in `threads.md`) when asked, in the same style, answer briefly with what
 changed, then listen again. Exit 4 (server stopped) or 5 (another listener took over) ends listening.

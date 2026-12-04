@@ -4,7 +4,7 @@ Usage: python3 -I review_app.py <review dir> [--no-open]
        python3 -I review_app.py --pr <[host/]owner/repo#N> <dir>
        python3 -I review_app.py --stop <review dir>
        python3 -I review_app.py --wait <review dir> [--timeout <seconds>] [--once]
-       python3 -I review_app.py --answer <review dir> < answer.md
+       python3 -I review_app.py --answer <review dir> [<question number>] < answer.md
 
 It serves on 127.0.0.1 with a random port and token, and only reads and writes comments.md and
 threads.md in the review directory. For a PR it reads the commits, their diffs, the conversation
@@ -657,7 +657,7 @@ head, create or append to the pending review, verify it, and act on the thread c
 submit it. Then report to the page what was posted (the review URL, comments added, replies,
 resolved threads, or what blocked posting){" and listen again" if not once else ""}:
 
-python3 -I {SCRIPT} --answer {directory} <<'ANSWER'
+python3 -I {SCRIPT} --answer {directory} {questions[0].get('id')} <<'ANSWER'
 <the report, in Markdown>
 ANSWER{"" if once else chr(10) + f"python3 -I {SCRIPT} --wait {directory}"}"""
     def one(question):
@@ -670,6 +670,8 @@ ANSWER{"" if once else chr(10) + f"python3 -I {SCRIPT} --wait {directory}"}"""
                 f"{question.get('text')}" + (f"\n\nThe lines:\n{code}" if code else "") + thread)
 
     asked = "\n\n".join(one(q) for q in questions)
+    commands = "\n".join(f"python3 -I {SCRIPT} --answer {directory} {q.get('id')} <<'ANSWER'\n"
+                         f"<the answer to question {q.get('id')}, in Markdown>\nANSWER" for q in questions)
     threads = THREADS if any((q.get("about") or "").startswith("gh:") for q in questions) else ""
     threads += FIX if any(q.get("mode") for q in questions) else ""
     threads += COMMIT if any(q.get("mode") == "commit" for q in questions) else ""
@@ -685,11 +687,11 @@ from the code, researching like a finding. Only when it asks for a comment, chec
 add one section at the end of comments.md, `## <last number + 1>. <path>:<lines>`, on those new
 lines, in the review's comment style, then rerun --context. Answer briefly with what you changed or
 why not; the page shows the new text.{threads}
-Then send the answer to the page{"" if once else " and listen again"}:
+Then send the answer to the page{"" if once else " and listen again"}. Each question has its own thread:
+answer each with its own command, holding only what concerns that question, never one answer for
+several:
 
-python3 -I {SCRIPT} --answer {directory} <<'ANSWER'
-<the answer, in Markdown>
-ANSWER
+{commands}
 """ + ("\n" + ONCE if once else f"""python3 -I {SCRIPT} --wait {directory}
 
 Run --wait in the background when this harness tells you once a background command exits;
@@ -723,14 +725,24 @@ ONCE = ("Do not listen again: the editor sends this session a message for each n
         "then the question shows as being worked on.")
 
 
-def answer(directory):
+def answer(directory, number=None, every=False):
+    """Record an answer to one question, so it shows in that question's thread only."""
     chat = Chat(directory)
     text = sys.stdin.read().strip()
     if not text:
         sys.exit("empty answer on stdin")
     _, questions, claimed, answered = chat.split()
     pending = [q.get("id") for q in questions if q.get("id") in claimed and q.get("id") not in answered]
-    chat.append({"role": "assistant", "reply_to": pending, "text": text})
+    if number is not None:
+        if number not in pending:
+            sys.exit(f"question {number} is not waiting for an answer; waiting: {pending or 'none'}")
+        pending = [number]
+    elif len(pending) > 1 and not every:
+        sys.exit(f"questions {', '.join(map(str, pending))} are waiting; answer each on its own with "
+                 f"--answer {directory} <question number>, with only what concerns that question")
+    # --all is for a recovered text that cannot be split: each thread gets its own copy.
+    for one in pending or [None]:
+        chat.append({"role": "assistant", "reply_to": [] if one is None else [one], "text": text})
     print(f"answer shown on the page{' for question ' + ', '.join(map(str, pending)) if pending else ''}")
 
 
@@ -1019,7 +1031,10 @@ def main():
             sys.exit(__doc__)
         timeout, argv = int(value), argv[:at] + argv[at + 2:]
     modes = [a for a in argv if a in ("--stop", "--wait", "--answer")]
-    args = [a for a in argv if a not in ("--no-open", "--stop", "--wait", "--answer", "--once")]
+    args = [a for a in argv if a not in ("--no-open", "--stop", "--wait", "--answer", "--once", "--all")]
+    number = None
+    if modes == ["--answer"] and len(args) == 2 and args[1].isdigit():
+        number = int(args.pop())
     if len(args) != 1 or len(modes) > 1 or not os.path.isdir(args[0]):
         sys.exit(__doc__)
     directory = os.path.abspath(args[0])
@@ -1029,7 +1044,7 @@ def main():
     elif mode == "--wait":
         sys.exit(wait(directory, timeout, "--once" in argv))
     elif mode == "--answer":
-        answer(directory)
+        answer(directory, number, "--all" in argv)
     else:
         serve(directory, "--no-open" not in argv)
 
