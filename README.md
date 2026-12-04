@@ -9,7 +9,10 @@ are addressed. The VS Code extension opens that review in a new window on a temp
 the PR head:
 
 - the whole diff, with the draft comments and every review thread at their lines;
-- drafts split into not posted, pending on GitHub and posted; edit, delete or post one on its own;
+- drafts split into staged, not staged, pending on GitHub and posted; edit, delete or post one on
+  its own. Stage a comment once you read it: only staged comments go into the review, posting
+  warns about the others, and a rewrite by the agent unstages it;
+- no threads resolved on GitHub or dropped in the agent session;
 - the overview, the commits, what changed since your review, files marked viewed on GitHub;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
@@ -78,6 +81,23 @@ files, so each appears twice. In the Extensions view, open its gear menu and cho
 merging.
 
 Then ask the agent to review a PR ("review PR 123"). When the review is ready, it opens in VS Code.
+
+## Keyboard shortcuts
+
+They act on the comment or thread whose lines hold the cursor.
+
+| Keys | |
+|---|---|
+| Ctrl+Alt+S | Stage or unstage the draft |
+| Ctrl+Alt+E, Ctrl+Alt+Backspace | Edit, delete the draft |
+| Ctrl+Alt+P | Post the draft now |
+| Ctrl+Alt+U, Ctrl+Alt+R | Use the suggested reply, toggle resolving on post |
+| Ctrl+Alt+C, Ctrl+Alt+Shift+C | Reply on GitHub, reply and resolve |
+| Ctrl+Alt+Shift+R | Resolve on GitHub |
+| Ctrl+Alt+F | Fix with the agent |
+| Ctrl+Alt+Shift+P | Post the agent's answer as a reply |
+| Ctrl+Alt+L | Copy the thread's link |
+| Cmd/Ctrl+Enter, Escape | In a comment's text box: its first button, cancel an edit |
 
 ## Settings
 
