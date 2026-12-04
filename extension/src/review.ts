@@ -97,6 +97,9 @@ const MARK_COLOR: Record<Mark, string> = {
   answered: "#3794ff", open: "#d29922",
 };
 
+const READ_AFTER_MS = 3000;
+const AGENT_REPLIED = badge("AGENT REPLIED", "#8957e5");
+
 interface Desired {
   uri: vscode.Uri;
   range: vscode.Range;
@@ -106,6 +109,7 @@ interface Desired {
   expanded: boolean;
   notes: Note[];
   done?: boolean;
+  answer?: string;
 }
 
 export const VERDICT_COLOR: Record<string, string> = {
@@ -159,6 +163,10 @@ export class Review implements vscode.Disposable {
   private polling?: NodeJS.Timeout;
   private seenStore?: hunks.Seen;
   private doneStore?: hunks.Seen;
+  private readStore?: hunks.Seen;
+  // The unread answer each editor thread shows, and those being read right now.
+  private answers = new Map<string, string>();
+  private readonly reading = new Map<string, NodeJS.Timeout>();
   // What changed from the reviewed commit to the PR's head, for "Since your review".
   delta?: { from: string; to: string; files: DiffFile[] };
   private deltaLoading?: string;
@@ -212,7 +220,12 @@ export class Review implements vscode.Disposable {
       this.disposables.push(style);
     }
     this.disposables.push(this.unseenStyle, this.boxUnseen, this.boxSeen);
-    vscode.window.onDidChangeVisibleTextEditors(() => this.decorate(), null, this.disposables);
+    vscode.window.onDidChangeVisibleTextEditors(() => {
+      this.decorate();
+      this.watchReading();
+    }, null, this.disposables);
+    vscode.window.onDidChangeTextEditorVisibleRanges(() => this.watchReading(), null, this.disposables);
+    vscode.window.onDidChangeWindowState(() => this.watchReading(), null, this.disposables);
     // Threads resolved on github.com or by the agent change no local file; reread on return.
     vscode.window.onDidChangeWindowState((window) => {
       if (!window.focused || !this.target || this.target.local || Date.now() - this.fetched < 30000) return;
@@ -225,6 +238,8 @@ export class Review implements vscode.Disposable {
   dispose(): void {
     this.seenStore?.dispose();
     this.doneStore?.dispose();
+    this.readStore?.dispose();
+    for (const timer of this.reading.values()) clearTimeout(timer);
     clearInterval(this.timer);
     clearInterval(this.polling);
     for (const thread of this.threads.values()) thread.dispose();
@@ -560,6 +575,7 @@ export class Review implements vscode.Disposable {
   toggleDone(target: ThreadTarget): void {
     const found = this.targetThread(target);
     if (!found) throw new Error("this thread is not on GitHub");
+    this.markRead(this.unreadAnswer(this.talkKeys(found)));
     this.done.set(found.comments.map((comment) => comment.url), !this.isDone(found));
   }
 
@@ -842,6 +858,7 @@ export class Review implements vscode.Disposable {
   }
 
   async revealThread(key: string): Promise<void> {
+    this.markRead(this.answers.get(`agent:${key}`), this.answers.get(key));
     const posted = /^c\d+$/.test(key) ? this.posted.get(key.slice(1)) : undefined;
     const thread = this.threads.get(posted ? `gh:${posted.url}` : key);
     if (!thread) return;
@@ -878,6 +895,85 @@ export class Review implements vscode.Disposable {
     return url ? vscode.Uri.parse(url) : undefined;
   }
 
+  // The agent's answer that ends the talk under these keys and has not been read.
+  private unreadAnswer(keys: string[]): string | undefined {
+    const talk = this.chat.messages.filter((message) => keys.includes(message.about));
+    const last = talk.sort((a, b) => a.time - b.time).pop();
+    const id = last?.role === "assistant" ? `${last.about}@${last.time}` : undefined;
+    return id && !this.read.has(id) ? id : undefined;
+  }
+
+  agentReplied(...keys: string[]): boolean {
+    return !!this.unreadAnswer(keys);
+  }
+
+  // The talk on a GitHub thread: under its threads.md section or its URL, and older questions
+  // under its lines.
+  private talkKeys(thread: GhThread): string[] {
+    const url = thread.comments[0]?.url;
+    const draft = this.state?.threads?.items.find((item) => item.url === url);
+    const line = thread.line ?? thread.original;
+    const start = thread.start ?? line;
+    const lines = `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
+    return draft ? [draft.id] : [`gh:${url}`, lines];
+  }
+
+  threadReplied(thread: GhThread): boolean {
+    return this.agentReplied(...this.talkKeys(thread));
+  }
+
+  private get read(): hunks.Seen {
+    if (!this.readStore) {
+      this.readStore = new hunks.Seen(this.storeId, "read");
+      this.readStore.onDidChange(() => {
+        this.renderThreads();
+        this.changed.fire();
+      }, null, this.disposables);
+    }
+    return this.readStore;
+  }
+
+  private markRead(...answers: (string | undefined)[]): void {
+    const ids = answers.filter((id): id is string => !!id && !this.read.has(id));
+    if (ids.length) this.read.set(ids, true);
+  }
+
+  // For a thread with no place in the diff, which is never seen in an editor.
+  readThread(url: string): void {
+    const found = (this.github.pr?.threads || []).find((t) => t.comments[0]?.url === url);
+    if (found) this.markRead(this.unreadAnswer(this.talkKeys(found)));
+  }
+
+  // VS Code does not say when a comment is read. An answer counts as read once its expanded
+  // thread has stayed on screen in the focused window.
+  private onScreen(thread: vscode.CommentThread): boolean {
+    const line = thread.range?.end.line;
+    return line !== undefined && vscode.window.state.focused
+      && thread.collapsibleState === vscode.CommentThreadCollapsibleState.Expanded
+      && vscode.window.visibleTextEditors.some((editor) => editor.document.uri.toString() === thread.uri.toString()
+        && editor.visibleRanges.some((range) => range.start.line <= line && line <= range.end.line));
+  }
+
+  private watchReading(): void {
+    const visible = new Set<string>();
+    for (const [key, id] of this.answers) {
+      const thread = this.threads.get(key);
+      if (thread && this.onScreen(thread)) visible.add(id);
+    }
+    for (const [id, timer] of this.reading) {
+      if (visible.has(id)) continue;
+      clearTimeout(timer);
+      this.reading.delete(id);
+    }
+    for (const id of visible) {
+      if (this.reading.has(id) || this.read.has(id)) continue;
+      this.reading.set(id, setTimeout(() => {
+        this.reading.delete(id);
+        this.markRead(id);
+      }, READ_AFTER_MS));
+    }
+  }
+
   private chatNotes(key: string): Note[] {
     // Not GitHub comments: their own icons and names, and a label saying they stay in VS Code.
     const media = (name: string) => vscode.Uri.file(path.join(this.context.extensionPath, "media", name));
@@ -909,17 +1005,20 @@ export class Review implements vscode.Disposable {
         continue;
       }
       const kind = item.staged ? "staged" : "draft";
-      const note = new Note(rich(badge(`${kind.toUpperCase()} ${item.n}`, MARK_COLOR[kind]) + labelBadge(item.body), item.body, this.links, this.standards(item)),
+      const answer = this.unreadAnswer([`c${item.n}`]);
+      const replied = !!answer;
+      const note = new Note(rich((replied ? AGENT_REPLIED + " " : "") + badge(`${kind.toUpperCase()} ${item.n}`, MARK_COLOR[kind]) + labelBadge(item.body), item.body, this.links, this.standards(item)),
         { name: `Draft ${item.n}` }, kind, item.staged ? "staged, not posted" : "not staged", undefined, item.n, item.body);
       this.marks.push({ uri: this.rightUri(at.path), range: new vscode.Range(at.start - 1, 0, at.end - 1, 0), kind });
       want.set(`c${item.n}`, {
         uri: this.rightUri(at.path),
         range: new vscode.Range(at.start - 1, 0, at.end - 1, 0),
-        label: `Draft comment ${item.n}`,
+        label: `Draft comment ${item.n}${replied ? " - agent replied" : ""}`,
         context: "draft",
         canReply: true,
         expanded: true,
         notes: [note, ...this.chatNotes(`c${item.n}`)],
+        answer,
       });
     }
     const mine = new Map<string, ThreadDraft>();
@@ -940,11 +1039,13 @@ export class Review implements vscode.Disposable {
       const from = fromDraft.size ? ` (was draft ${[...fromDraft.keys()].join(", ")})` : "";
       const cited = [...fromDraft.keys()].map((n) => this.state?.comments?.items.find((item) => item.n === n))
         .filter((item): item is DraftComment => !!item).map((item) => this.standards(item)).filter(Boolean).join("\n\n");
+      const answer = this.unreadAnswer(this.talkKeys(thread));
+      const replied = !!answer;
       const notes = thread.comments.map((comment, index) => {
         const ours = index === 0 && fromDraft.size > 0;
         const status = comment.pending ? " " + badge("PENDING ON GITHUB", "#bf8700") : ours ? " " + badge("POSTED", MARK_COLOR.addressed) : "";
         return new Note(
-          rich(status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
+          rich((index === 0 && replied ? AGENT_REPLIED + " " : "") + status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
           { name: comment.author, iconPath: this.avatar(comment.author) },
           "github",
           comment.pending ? `pending on GitHub${ours ? from : ""}` : ours ? `posted${from}` : undefined,
@@ -964,24 +1065,26 @@ export class Review implements vscode.Disposable {
       want.set(draft ? draft.id : `gh:${first.url}`, {
         uri: this.rightUri(thread.path),
         range: new vscode.Range(start - 1, 0, line - 1, 0),
-        label: `${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
+        label: `${replied ? "agent replied, " : ""}${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
           .replace(/^[a-z]/, (c) => c.toUpperCase()),
         context: draft ? `mine:${draft.id}` : `other:${key}`,
         canReply: true,
         expanded: !done,
         notes,
         done,
+        answer: apart && chat.length ? undefined : answer,
       });
       if (apart && chat.length) {
         want.set(`agent:${key}`, {
           uri: this.rightUri(thread.path),
           range: new vscode.Range(start - 1, 0, line - 1, 0),
-          label: "Agent",
+          label: replied ? "Agent replied" : "Agent",
           context: `agent:${key}`,
           canReply: true,
           expanded: !done,
           notes: chat,
           done,
+          answer,
         });
       }
     }
@@ -1089,6 +1192,7 @@ export class Review implements vscode.Disposable {
 
   private renderThreads(): void {
     const want = this.desired();
+    this.answers = new Map([...want].flatMap(([key, desired]) => desired.answer ? [[key, desired.answer] as const] : []));
     this.decorate();
     for (const [key, thread] of this.threads) {
       // Threads the user opened from the diff stay until they are disposed by hand.
@@ -1139,6 +1243,7 @@ export class Review implements vscode.Disposable {
       }
       this.signatures.set(key, signature);
     }
+    this.watchReading();
   }
 
   // What a question on a thread is about, in review_app.py's terms.

@@ -276,6 +276,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.openThread", guard(async (key: string, url?: string) => {
       const r = current();
       await r.revealThread(key);
+      if (url) r.readThread(url);
       if (url && !/^c\d+$/.test(key) && !(r.github.pr?.threads || []).some((t) => t.comments[0]?.url === url && !r.hidden(t))) {
         await vscode.env.openExternal(vscode.Uri.parse(url));
       }

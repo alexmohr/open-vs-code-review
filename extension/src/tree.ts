@@ -104,6 +104,11 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     });
   }
 
+  private replied(item: vscode.TreeItem): void {
+    item.description = `agent replied, ${item.description || ""}`;
+    item.iconPath = new vscode.ThemeIcon("hubot", new vscode.ThemeColor("charts.purple"));
+  }
+
   getTreeItem(node: Node): vscode.TreeItem {
     const review = this.review!;
     switch (node.kind) {
@@ -204,6 +209,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           ? new vscode.ThemeIcon(posted.pending ? "cloud-upload" : "pass-filled", new vscode.ThemeColor(posted.pending ? "charts.yellow" : "charts.green"))
           : draft?.staged ? new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.purple"))
           : new vscode.ThemeIcon("comment-draft", new vscode.ThemeColor("charts.blue"));
+        if (onGitHub ? review.threadReplied(onGitHub) : review.agentReplied(`c${node.n}`)) this.replied(item);
         item.command = { command: "review.openThread", title: "Go to Comment", arguments: [`c${node.n}`] };
         return item;
       }
@@ -218,6 +224,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const icon = { addressed: "pass-filled", partly: "circle-large-outline", answered: "comment-discussion" }[thread?.verdict || ""] || "error";
         item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(VERDICT_THEME[thread?.verdict || ""] || "foreground"));
         item.resourceUri = vscode.Uri.from({ scheme: "review-verdict", path: `/${node.id}`, query: thread?.verdict || "" });
+        if (review.agentReplied(node.id)) this.replied(item);
         item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.id, thread?.url] };
         return item;
       }
@@ -275,6 +282,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.iconPath = thread && review.isDone(thread) ? new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.green"))
           : first?.pending ? new vscode.ThemeIcon("cloud-upload", new vscode.ThemeColor("charts.yellow"))
           : new vscode.ThemeIcon("comment-discussion", new vscode.ThemeColor("charts.blue"));
+        if (thread && review.threadReplied(thread)) this.replied(item);
         item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.key, first?.url] };
         return item;
       }
