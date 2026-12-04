@@ -89,6 +89,7 @@ h2 { font-size: 1.15em; border-bottom: 1px solid var(--vscode-panel-border); pad
 .actions a { margin-right: 14px; }
 .card { border: 1px solid var(--vscode-panel-border); border-radius: 6px; padding: 8px 12px; margin: 10px 0; }
 .card .head { color: var(--vscode-descriptionForeground); font-size: 0.92em; margin-bottom: 4px; }
+.avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: middle; margin-right: 6px; }
 .you { border-left: 3px solid var(--vscode-textLink-foreground); }
 .agent { border-left: 3px solid var(--vscode-charts-green); }
 code, pre { font-family: var(--vscode-editor-font-family); }
@@ -130,11 +131,15 @@ export class Overview implements vscode.Disposable {
       const { code, quotes } = splitContext(item.context, item.cites);
       return `<div class="sub">Context, not posted</div>${await rich(code)}${quotes.length ? await renderText(quotesMarkdown(quotes)) : ""}`;
     };
+    const face = (login: string | undefined): string => {
+      const url = login ? review.github.pr?.avatars?.[login] : undefined;
+      return url ? `<img class="avatar" src="${escape(url)}" alt="">` : "";
+    };
     this.panel.title = `Review ${review.name}`;
     parts.push(`<h1>${escape(pr?.title || review.name)}</h1>`);
     const meta = [
       pr?.url ? `<a href="${escape(pr.url)}">${escape(review.state?.comments?.target || pr.url)}</a>` : escape(review.state?.comments?.target || ""),
-      pr?.author ? `by ${escape(pr.author)}` : "",
+      pr?.author ? `by ${face(pr.author)}${escape(pr.author)}` : "",
       pr?.base ? `${escape(pr.head)} into ${escape(pr.base)}` : "",
       pr?.files ? `${pr.files} files, +${pr.additions ?? 0} -${pr.deletions ?? 0}` : "",
       review.commit ? `head <code>${escape(review.commit.slice(0, 10))}</code>` : "",
@@ -182,7 +187,7 @@ export class Overview implements vscode.Disposable {
     if (chat.length) {
       parts.push(`<h2>Questions and answers</h2>`);
       for (const message of chat) {
-        const who = message.role === "user" ? "You" : "Agent";
+        const who = message.role === "user" ? `${face(review.github.pr?.viewer)}You` : "Agent";
         const about = message.about === "post" ? "posting" : message.about;
         parts.push(`<div class="card ${message.role === "user" ? "you" : "agent"}"><div class="head">${who} &middot; ${escape(about)}</div>${await rich(message.text)}</div>`);
       }
@@ -191,7 +196,7 @@ export class Overview implements vscode.Disposable {
     if (conversation.length) {
       parts.push(`<h2>Conversation</h2>`);
       for (const item of conversation) {
-        const head = `${escape(item.author)} ${item.kind === "review" ? escape((item.state || "").toLowerCase().replace("_", " ")) : "commented"}
+        const head = `${face(item.author)}${escape(item.author)} ${item.kind === "review" ? escape((item.state || "").toLowerCase().replace("_", " ")) : "commented"}
           &middot; <a href="${escape(item.url)}">${escape(new Date(item.time).toLocaleString())}</a>`;
         parts.push(`<div class="card"><div class="head">${head}</div>${await render(item.body)}</div>`);
       }
