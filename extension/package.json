@@ -167,11 +167,19 @@
       },
       {
         "command": "review.addComment",
-        "title": "Add Draft Comment (Cmd/Ctrl+Enter)"
+        "title": "Add Draft Comment (Ctrl+Enter)"
+      },
+      {
+        "command": "review.addComment.mac",
+        "title": "Add Draft Comment (\u2318\u21a9)"
       },
       {
         "command": "review.ask",
-        "title": "Ask Agent (Cmd/Ctrl+Enter)"
+        "title": "Ask Agent (Ctrl+Enter)"
+      },
+      {
+        "command": "review.ask.mac",
+        "title": "Ask Agent (\u2318\u21a9)"
       },
       {
         "command": "review.askMore",
@@ -179,11 +187,20 @@
       },
       {
         "command": "review.saveReply",
-        "title": "Save Reply for Posting (Cmd/Ctrl+Enter)"
+        "title": "Save Reply for Posting (Ctrl+Enter)"
+      },
+      {
+        "command": "review.saveReply.mac",
+        "title": "Save Reply for Posting (\u2318\u21a9)"
       },
       {
         "command": "review.toggleResolve",
         "title": "Resolve When Posting (Toggle) (Ctrl+Alt+R)",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "review.toggleResolve.mac",
+        "title": "Resolve When Posting (Toggle) (\u2303\u2325R)",
         "icon": "$(checklist)"
       },
       {
@@ -192,21 +209,44 @@
         "icon": "$(edit)"
       },
       {
+        "command": "review.editComment.mac",
+        "title": "Edit (\u2303\u2325E)",
+        "icon": "$(edit)"
+      },
+      {
         "command": "review.deleteComment",
         "title": "Delete (Ctrl+Alt+Backspace)",
         "icon": "$(trash)"
       },
       {
+        "command": "review.deleteComment.mac",
+        "title": "Delete (\u2303\u2325\u232b)",
+        "icon": "$(trash)"
+      },
+      {
         "command": "review.saveComment",
-        "title": "Save (Cmd/Ctrl+Enter)"
+        "title": "Save (Ctrl+Enter)"
+      },
+      {
+        "command": "review.saveComment.mac",
+        "title": "Save (\u2318\u21a9)"
       },
       {
         "command": "review.cancelEdit",
-        "title": "Cancel (Escape)"
+        "title": "Cancel (Esc)"
+      },
+      {
+        "command": "review.cancelEdit.mac",
+        "title": "Cancel (\u238b)"
       },
       {
         "command": "review.useSuggestion",
         "title": "Use Suggested Reply (Ctrl+Alt+U)",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "review.useSuggestion.mac",
+        "title": "Use Suggested Reply (\u2303\u2325U)",
         "icon": "$(lightbulb)"
       },
       {
@@ -239,9 +279,21 @@
         "icon": "$(check)"
       },
       {
+        "command": "review.stageComment.mac",
+        "category": "Review",
+        "title": "Stage (read, post it) (\u2303\u2325S)",
+        "icon": "$(check)"
+      },
+      {
         "command": "review.unstageComment",
         "category": "Review",
         "title": "Unstage (Ctrl+Alt+S)",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "review.unstageComment.mac",
+        "category": "Review",
+        "title": "Unstage (\u2303\u2325S)",
         "icon": "$(circle-slash)"
       },
       {
@@ -252,6 +304,11 @@
       {
         "command": "review.postNow",
         "title": "Post Now (Ctrl+Alt+P)",
+        "icon": "$(send)"
+      },
+      {
+        "command": "review.postNow.mac",
+        "title": "Post Now (\u2303\u2325P)",
         "icon": "$(send)"
       },
       {
@@ -339,8 +396,19 @@
         "icon": "$(wrench)"
       },
       {
+        "command": "review.fixThread.mac",
+        "title": "Fix with Agent (\u2303\u2325F)",
+        "category": "Review",
+        "icon": "$(wrench)"
+      },
+      {
         "command": "review.replyOnGitHub",
         "title": "Reply on GitHub (Ctrl+Alt+C)",
+        "category": "Review"
+      },
+      {
+        "command": "review.replyOnGitHub.mac",
+        "title": "Reply on GitHub (\u2303\u2325C)",
         "category": "Review"
       },
       {
@@ -349,8 +417,19 @@
         "category": "Review"
       },
       {
+        "command": "review.replyAndResolve.mac",
+        "title": "Reply and Resolve (\u2303\u2325\u21e7C)",
+        "category": "Review"
+      },
+      {
         "command": "review.postAnswer",
         "title": "Post Reply on GitHub... (Ctrl+Alt+Shift+P)",
+        "category": "Review",
+        "icon": "$(reply)"
+      },
+      {
+        "command": "review.postAnswer.mac",
+        "title": "Post Reply on GitHub... (\u2303\u2325\u21e7P)",
         "category": "Review",
         "icon": "$(reply)"
       },
@@ -361,8 +440,20 @@
         "icon": "$(pass)"
       },
       {
+        "command": "review.resolveOnGitHub.mac",
+        "title": "Resolve or Unresolve on GitHub (\u2303\u2325\u21e7R)",
+        "category": "Review",
+        "icon": "$(pass)"
+      },
+      {
         "command": "review.copyLink",
         "title": "Copy Link (Ctrl+Alt+L)",
+        "category": "Review",
+        "icon": "$(link)"
+      },
+      {
+        "command": "review.copyLink.mac",
+        "title": "Copy Link (\u2303\u2325L)",
         "category": "Review",
         "icon": "$(link)"
       },
@@ -434,17 +525,32 @@
       "comments/commentThread/context": [
         {
           "command": "review.addComment",
-          "when": "commentController == review && (!commentThread || commentThread =~ /^new/)",
+          "when": "commentController == review && (!commentThread || commentThread =~ /^new/) && !isMac",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.addComment.mac",
+          "when": "commentController == review && (!commentThread || commentThread =~ /^new/) && isMac",
           "group": "inline@1"
         },
         {
           "command": "review.saveReply",
-          "when": "commentController == review && commentThread =~ /^mine/",
+          "when": "commentController == review && commentThread =~ /^mine/ && !isMac",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.saveReply.mac",
+          "when": "commentController == review && commentThread =~ /^mine/ && isMac",
           "group": "inline@1"
         },
         {
           "command": "review.ask",
-          "when": "commentController == review && commentThread && !(commentThread =~ /^(new|mine)/)",
+          "when": "commentController == review && commentThread && !(commentThread =~ /^(new|mine)/) && !isMac",
+          "group": "inline@2"
+        },
+        {
+          "command": "review.ask.mac",
+          "when": "commentController == review && commentThread && !(commentThread =~ /^(new|mine)/) && isMac",
           "group": "inline@2"
         },
         {
@@ -454,88 +560,168 @@
         },
         {
           "command": "review.fixThread",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && !isMac",
+          "group": "inline@3"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && isMac",
           "group": "inline@3"
         },
         {
           "command": "review.replyOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline@4"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline@4"
         },
         {
           "command": "review.replyAndResolve",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline@5"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline@5"
         }
       ],
       "comments/commentThread/title": [
         {
           "command": "review.useSuggestion",
-          "when": "commentController == review && commentThread =~ /^mine/",
+          "when": "commentController == review && commentThread =~ /^mine/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.useSuggestion.mac",
+          "when": "commentController == review && commentThread =~ /^mine/ && isMac",
           "group": "inline"
         },
         {
           "command": "review.toggleResolve",
-          "when": "commentController == review && commentThread =~ /^mine/",
+          "when": "commentController == review && commentThread =~ /^mine/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.toggleResolve.mac",
+          "when": "commentController == review && commentThread =~ /^mine/ && isMac",
           "group": "inline"
         },
         {
           "command": "review.fixThread",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && isMac",
           "group": "inline"
         },
         {
           "command": "review.resolveOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline"
         },
         {
           "command": "review.copyLink",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "inline"
         }
       ],
       "comments/comment/title": [
         {
           "command": "review.unstageComment",
-          "when": "commentController == review && comment == staged",
+          "when": "commentController == review && comment == staged && !isMac",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.unstageComment.mac",
+          "when": "commentController == review && comment == staged && isMac",
           "group": "inline@0"
         },
         {
           "command": "review.stageComment",
-          "when": "commentController == review && comment == draft",
+          "when": "commentController == review && comment == draft && !isMac",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.stageComment.mac",
+          "when": "commentController == review && comment == draft && isMac",
           "group": "inline@0"
         },
         {
           "command": "review.postNow",
-          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && !isMac",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.postNow.mac",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && isMac",
           "group": "inline@0"
         },
         {
           "command": "review.editComment",
-          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && !isMac",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.editComment.mac",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && isMac",
           "group": "inline@1"
         },
         {
           "command": "review.deleteComment",
-          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && !isMac",
+          "group": "inline@2"
+        },
+        {
+          "command": "review.deleteComment.mac",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && isMac",
           "group": "inline@2"
         },
         {
           "command": "review.postAnswer",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer && !isMac",
+          "group": "inline@0"
+        },
+        {
+          "command": "review.postAnswer.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer && isMac",
           "group": "inline@0"
         }
       ],
       "comments/comment/context": [
         {
           "command": "review.saveComment",
-          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && !isMac",
+          "group": "inline@1"
+        },
+        {
+          "command": "review.saveComment.mac",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && isMac",
           "group": "inline@1"
         },
         {
           "command": "review.cancelEdit",
-          "when": "commentController == review && comment =~ /^(draft|staged)$/",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && !isMac",
+          "group": "inline@2"
+        },
+        {
+          "command": "review.cancelEdit.mac",
+          "when": "commentController == review && comment =~ /^(draft|staged)$/ && isMac",
           "group": "inline@2"
         }
       ],
@@ -675,6 +861,78 @@
         {
           "command": "review.askMore",
           "when": "false"
+        },
+        {
+          "command": "review.addComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.ask.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.saveReply.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.toggleResolve.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.editComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.deleteComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.saveComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.cancelEdit.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.useSuggestion.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.stageComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.unstageComment.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.postNow.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.postAnswer.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -685,7 +943,12 @@
         },
         {
           "command": "review.postNow",
-          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.postNow.mac",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && isMac",
           "group": "inline"
         },
         {
@@ -710,12 +973,22 @@
         },
         {
           "command": "review.stageComment",
-          "when": "view == review.tree && viewItem == unpostedDraft",
+          "when": "view == review.tree && viewItem == unpostedDraft && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.stageComment.mac",
+          "when": "view == review.tree && viewItem == unpostedDraft && isMac",
           "group": "inline"
         },
         {
           "command": "review.unstageComment",
-          "when": "view == review.tree && viewItem == stagedDraft",
+          "when": "view == review.tree && viewItem == stagedDraft && !isMac",
+          "group": "inline"
+        },
+        {
+          "command": "review.unstageComment.mac",
+          "when": "view == review.tree && viewItem == stagedDraft && isMac",
           "group": "inline"
         }
       ],
@@ -741,27 +1014,52 @@
       "comments/commentThread/title/context": [
         {
           "command": "review.replyOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@1"
         },
         {
           "command": "review.replyAndResolve",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@2"
         },
         {
           "command": "review.resolveOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@3"
         },
         {
           "command": "review.fixThread",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && !isMac",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && isMac",
           "group": "2_agent@1"
         },
         {
           "command": "review.copyLink",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "3_link@1"
         },
         {
@@ -778,27 +1076,52 @@
       "comments/commentThread/comment/context": [
         {
           "command": "review.replyOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@1"
         },
         {
           "command": "review.replyAndResolve",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@2"
         },
         {
           "command": "review.resolveOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@3"
         },
         {
           "command": "review.fixThread",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && !isMac",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && isMac",
           "group": "2_agent@1"
         },
         {
           "command": "review.copyLink",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "3_link@1"
         },
         {
@@ -808,7 +1131,12 @@
         },
         {
           "command": "review.postAnswer",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer && !isMac",
+          "group": "2_agent@2"
+        },
+        {
+          "command": "review.postAnswer.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && comment == answer && isMac",
           "group": "2_agent@2"
         },
         {
@@ -820,27 +1148,52 @@
       "commentsView/commentThread/context": [
         {
           "command": "review.replyOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@1"
+        },
+        {
+          "command": "review.replyOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@1"
         },
         {
           "command": "review.replyAndResolve",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@2"
+        },
+        {
+          "command": "review.replyAndResolve.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@2"
         },
         {
           "command": "review.resolveOnGitHub",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "1_reply@3"
+        },
+        {
+          "command": "review.resolveOnGitHub.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "1_reply@3"
         },
         {
           "command": "review.fixThread",
-          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && !isMac",
+          "group": "2_agent@1"
+        },
+        {
+          "command": "review.fixThread.mac",
+          "when": "commentController == review && commentThread =~ /^(other|agent):gh:/ && isMac",
           "group": "2_agent@1"
         },
         {
           "command": "review.copyLink",
-          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && !isMac",
+          "group": "3_link@1"
+        },
+        {
+          "command": "review.copyLink.mac",
+          "when": "commentController == review && commentThread =~ /^(other:gh:|mine:)/ && isMac",
           "group": "3_link@1"
         },
         {

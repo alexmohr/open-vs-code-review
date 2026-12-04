@@ -328,6 +328,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.postAnswer", onNote(/^answer$/, (note) => current().postAnswer(note))),
     vscode.commands.registerCommand("review.deleteComment", onNote(/^(draft|staged)$/, (note) => current().deleteDraft(note))),
   );
+  // A command has one title, so each button naming its shortcut has a twin with the macOS glyphs.
+  for (const { command } of context.extension.packageJSON.contributes.commands as { command: string }[]) {
+    if (!command.endsWith(".mac")) continue;
+    context.subscriptions.push(vscode.commands.registerCommand(command,
+      (...args: unknown[]) => vscode.commands.executeCommand(command.slice(0, -4), ...args)));
+  }
 
   // From the agent: a PR opens in a new window on a temporary checkout of its head, removed once
   // that window is closed; a local review opens on the repository the agent worked in.

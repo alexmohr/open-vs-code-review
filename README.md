@@ -84,7 +84,8 @@ Then ask the agent to review a PR ("review PR 123"). When the review is ready, i
 
 ## Keyboard shortcuts
 
-They act on the comment or thread whose lines hold the cursor.
+They act on the comment or thread whose lines hold the cursor. On macOS, Ctrl is Control and Alt
+is Option, and the buttons show the macOS glyphs; elsewhere they spell out the key names.
 
 | Keys | |
 |---|---|
