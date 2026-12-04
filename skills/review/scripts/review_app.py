@@ -1,6 +1,7 @@
 """Local server behind the review's VS Code extension, which edits comments.md and threads.md.
 
 Usage: python3 -I review_app.py <review dir> [--no-open]
+       python3 -I review_app.py --pr <[host/]owner/repo#N> <dir>
        python3 -I review_app.py --stop <review dir>
        python3 -I review_app.py --wait <review dir> [--timeout <seconds>] [--once]
        python3 -I review_app.py --answer <review dir> < answer.md
@@ -389,6 +390,19 @@ class Review:
             self.known = set()
         return self._github[1], front(src)[1]
 
+    def reply(self, request):
+        """The user's reply to a reviewer, posted when they click to post it."""
+        pr, _ = self.github()
+        if pr is None:
+            raise ValueError("a local review has no threads on GitHub")
+        thread, body = request.get("thread"), request.get("body") or ""
+        if not isinstance(thread, str) or not thread:
+            raise ValueError("no thread")
+        resolve = request.get("resolve")
+        if resolve not in (None, True, False):
+            raise ValueError("resolve is true, false or absent")
+        return pr.reply(thread, body, resolve)
+
     def github_state(self):
         pr, head = self.github()
         if pr is None:
@@ -495,32 +509,51 @@ class Chat:
     def state(self):
         records, questions, claimed, answered = self.split()
         unanswered = [q.get("id") for q in questions if q.get("id") not in answered]
+        claimed_at = {i: r.get("time") for r in records if r.get("role") == "claim" for i in r.get("ids") or []}
         return {
             "messages": [{"role": r["role"], "about": about_of(r, records), "text": r.get("text") or "",
-                          "time": r.get("time")}
+                          "time": r.get("time"), "mode": r.get("mode"),
+                          "status": None if r["role"] != "user" else "answered" if r.get("id") in answered
+                          else "working" if r.get("id") in claimed else "queued",
+                          "claimed": claimed_at.get(r.get("id")) if r["role"] == "user" else None}
                          for r in records if r.get("role") in ("user", "assistant")],
             "listening": alive(self.owner()),
             "answering": any(i in claimed for i in unanswered),
             "queued": sum(1 for i in unanswered if i not in claimed),
         }
 
-    def ask(self, text, about):
+    def ask(self, text, about, mode=None, checkout=None):
         if not isinstance(about, str) or not ABOUT.fullmatch(about):
             raise ValueError("a question is about one comment (c<n>), thread (T<n>), diff lines "
-                             "(L:<path>:<lines>) or posting (post)")
+                             "(L:<path>:<lines>), a GitHub thread (gh:<url>) or posting (post)")
+        if mode not in (None, "fix", "commit") or (mode and not about.startswith("gh:")):
+            raise ValueError("only a GitHub thread can be sent to fix")
+        if checkout is not None and (not isinstance(checkout, str) or not os.path.isdir(checkout)):
+            raise ValueError("the checkout is not a directory")
         text = str(text or "").replace("\r\n", "\n").strip()
+        if not text and mode:
+            text = "Fix it."
         if not text:
             raise ValueError("empty question")
         if len(text) > MAX_PROMPT:
             raise ValueError(f"question longer than {MAX_PROMPT} characters")
         with self.lock:
-            questions = self.split()[1]
+            _, questions, _, answered = self.split()
+            # A second click while the first request waits would only queue the same work again.
+            if any(q.get("about") == about and q.get("text") == text and q.get("mode") == mode
+                   and q.get("id") not in answered for q in questions):
+                return self.state()
             number = max((q.get("id") or 0 for q in questions), default=0) + 1
-            self.append({"role": "user", "id": number, "about": about, "text": text})
+            record = {"role": "user", "id": number, "about": about, "text": text}
+            if mode:
+                record["mode"] = mode
+            if checkout:
+                record["checkout"] = checkout
+            self.append(record)
         return self.state()
 
 
-ABOUT = re.compile(r"c\d+|T\d+|post|L:[^\s:<>\"'`&]+:\d+(?:-\d+)?")
+ABOUT = re.compile(r"c\d+|T\d+|post|L:[^\s:<>\"'`&]+:\d+(?:-\d+)?|gh:https://[^\s<>\"'`]+")
 
 
 def about_of(record, records):
@@ -549,10 +582,28 @@ def diff_lines(directory, about):
     return f"pr.diff: {path}:{lines} (no longer in the diff)", ""
 
 
+def gh_thread(directory, url):
+    """A GitHub review thread as the session reads it: where it is and what was said."""
+    try:
+        pr, _ = Review(directory).github()
+        found = next((t for t in pr.page()["threads"] if t["comments"] and t["comments"][0]["url"] == url), None)
+    except Exception as error:  # the thread is still named by its URL
+        return f"(could not read the thread from GitHub: {error})"
+    if not found:
+        return "(the thread is no longer on the PR)"
+    where = f"{found['path']}:{found['line'] or found['original']}"
+    state = ", ".join(s for s in ("resolved" if found["resolved"] else "open",
+                                  "outdated" if found["outdated"] else "") if s)
+    said = "\n\n".join(f"{c['author']}:\n{c['body']}" for c in found["comments"])
+    return f"{where} ({state})\n\n{said}"
+
+
 def heading(directory, about):
     """The section heading a question is about, so the session finds it without guessing."""
     if about.startswith("L:"):
         return diff_lines(directory, about)[0]
+    if about.startswith("gh:"):
+        return f"the GitHub review thread {about[3:]}"
     name, pattern = (("comments.md", rf"^## {about[1:]}\. .*$") if about.startswith("c")
                      else ("threads.md", rf"^## {about} .*$"))
     found = re.search(pattern, read(os.path.join(directory, name)) or "", re.M)
@@ -607,10 +658,16 @@ ANSWER{"" if once else chr(10) + f"python3 -I {SCRIPT} --wait {directory}"}"""
     def one(question):
         about = question.get("about") or ""
         code = diff_lines(directory, about)[1] if about.startswith("L:") else ""
-        return (f"Question {question.get('id')}, about {heading(directory, about)}:\n"
-                f"{question.get('text')}" + (f"\n\nThe lines:\n{code}" if code else ""))
+        thread = f"\n\nThe thread:\n{gh_thread(directory, about[3:])}" if about.startswith("gh:") else ""
+        kind = {"fix": "Fix request", "commit": "Fix-and-commit request"}.get(question.get("mode"), "Question")
+        where = f" Work in the checkout {question['checkout']}." if question.get("checkout") else ""
+        return (f"{kind} {question.get('id')}, about {heading(directory, about)}:{where}\n"
+                f"{question.get('text')}" + (f"\n\nThe lines:\n{code}" if code else "") + thread)
 
     asked = "\n\n".join(one(q) for q in questions)
+    threads = THREADS if any((q.get("about") or "").startswith("gh:") for q in questions) else ""
+    threads += FIX if any(q.get("mode") for q in questions) else ""
+    threads += COMMIT if any(q.get("mode") == "commit" for q in questions) else ""
     return f"""The user asked on the review page of {directory}:
 
 {asked}
@@ -622,7 +679,7 @@ in the same style. A question about pr.diff lines is asked on the page's diff vi
 from the code, researching like a finding. Only when it asks for a comment, check the claim and
 add one section at the end of comments.md, `## <last number + 1>. <path>:<lines>`, on those new
 lines, in the review's comment style, then rerun --context. Answer briefly with what you changed or
-why not; the page shows the new text.
+why not; the page shows the new text.{threads}
 Then send the answer to the page{"" if once else " and listen again"}:
 
 python3 -I {SCRIPT} --answer {directory} <<'ANSWER'
@@ -634,8 +691,31 @@ Run --wait in the background when this harness tells you once a background comma
 otherwise in the foreground with --timeout 540, again after each exit 3.""")
 
 
+# Questions on the reviewers' threads of the user's own PR, and requests to fix them.
+THREADS = """
+
+A question about a GitHub review thread: read the thread and the code and discuss it with the
+user; change nothing until a fix request asks."""
+FIX = """ A fix request is about a reviewer's point on the user's
+own PR, to address in the checkout it names. The user's words in the request come first: when they
+say what to do, do that, and only say so if you think it is wrong. Without such words, check the
+reviewer's point against the code; if it does not hold, change nothing and say why. Otherwise make
+the smallest change that addresses it, follow the repository's own rules (AGENTS.md, CLAUDE.md,
+contributing guides) and run its relevant checks. Leave the change uncommitted (unless it is a
+fix-and-commit request), never push and never write to GitHub. Always answer, also when you change
+nothing: a short summary of what you changed, file by file, and which checks ran with what result.
+End the answer with a `### Reply` section: a short reply to the reviewer, in the user's voice, that
+the user may post."""
+COMMIT = """ A fix-and-commit request also commits the change as one commit in the
+repository's style, with the trailers it requires; name the commit in the answer. On a detached
+HEAD, commit anyway and name the push command (git push <remote> HEAD:<the PR branch from
+pr.json>)."""
+
+
 # The editor messages the session again for the next question, so a listener would only block it.
-ONCE = "Do not listen again: the editor sends this session a message for each new question."
+ONCE = ("Do not listen again: the editor sends this session a message for each new question. Send the\n"
+        "answer with --answer before your turn ends, also while a background check still runs: until\n"
+        "then the question shows as being worked on.")
 
 
 def answer(directory):
@@ -704,7 +784,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/save", "/api/chat", "/api/seen"):
+        if path not in ("/api/save", "/api/chat", "/api/seen", "/api/reply"):
             return self.send(HTTPStatus.NOT_FOUND, {"error": "not found"})
         origin = self.headers.get("Origin")
         if not self.allowed(self.headers.get("X-Review-Token")) or (
@@ -720,9 +800,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = json.loads(self.rfile.read(length))
             if path == "/api/chat":
-                return self.send(HTTPStatus.OK, self.server.chat.ask(request.get("text"), request.get("about")))
+                return self.send(HTTPStatus.OK, self.server.chat.ask(request.get("text"), request.get("about"),
+                                                                     request.get("mode"), request.get("checkout")))
             if path == "/api/seen":
                 return self.send(HTTPStatus.OK, self.server.review.mark(request))
+            if path == "/api/reply":
+                return self.send(HTTPStatus.OK, self.server.review.reply(request))
             return self.send(HTTPStatus.OK, self.server.review.save(request))
         except FileExistsError as error:
             return self.send(HTTPStatus.CONFLICT, {"error": str(error)})
@@ -884,8 +967,46 @@ def serve(directory, opening):
         record(directory, {"pid": 0, "port": port, "token": server.token, "url": url})
 
 
+PR_FIELDS = "title,body,author,url,headRefOid,headRefName,baseRefName,files,additions,deletions"
+
+
+def prepare(directory, target):
+    """A folder for a PR without a review, for its author working on the reviewers' threads: the
+    PR's diff and facts at its head and a comments.md with no comments. Run again, it moves to the
+    new head, unless comments were drafted in it."""
+    match = br.TARGET.search(f"target: {target}")
+    if not match:
+        sys.exit("the PR must be [host/]owner/repo#N")
+    host, repo, number = match.groups()
+    command = ["gh", "pr"]
+    where = ["-R", f"{host}/{repo}" if host else repo]
+
+    def gh(*args):
+        result = subprocess.run(command + list(args) + where, capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            sys.exit(result.stderr.strip() or result.stdout.strip())
+        return result.stdout
+
+    info = gh("view", number, "--json", PR_FIELDS)
+    head = json.loads(info)["headRefOid"]
+    os.makedirs(directory, exist_ok=True)
+    comments = os.path.join(directory, "comments.md")
+    existing = read(comments)
+    if existing and re.search(r"^## \d+\. ", existing, re.M):
+        print(f"{directory} has drafted comments; left at its commit", file=sys.stderr)
+    else:
+        write(os.path.join(directory, "pr.json"), info)
+        write(os.path.join(directory, "pr.diff"), gh("diff", number))
+        write(comments, f"---\ntarget: {target}\ncommit: {head}\n---\n")
+    print(directory)
+
+
 def main():
     argv, timeout = sys.argv[1:], 0
+    if argv[:1] == ["--pr"]:
+        if len(argv) != 3:
+            sys.exit(__doc__)
+        return prepare(os.path.abspath(argv[2]), argv[1])
     if "--timeout" in argv:
         at = argv.index("--timeout")
         value = argv[at + 1] if at + 1 < len(argv) else ""
