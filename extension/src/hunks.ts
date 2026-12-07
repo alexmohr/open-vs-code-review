@@ -81,26 +81,48 @@ export function parseUnified(text: string): DiffFile[] {
 }
 
 // Seen hunks per PR (or per local review), under ~/.cache/review/hunks, so a later review of the
-// same PR and every window share them.
+// same PR and every window share them. The file is watched, so marks written by another window
+// or by an agent show without a reload.
 export class Seen {
   private readonly file: string;
   private seen: Record<string, number> = {};
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
+  // The keys another writer added or removed, for the GitHub "viewed" flags this window keeps.
+  private readonly outside = new vscode.EventEmitter<string[]>();
+  readonly onDidChangeOutside = this.outside.event;
+  private readonly watcher: vscode.FileSystemWatcher;
 
   constructor(id: string, kind = "hunks") {
     const root = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "review", kind);
     this.file = path.join(root, `${id.replace(/[^A-Za-z0-9._-]+/g, "_")}.json`);
     this.reload();
+    // The folder must exist for the watcher to see the first write.
+    fs.mkdirSync(root, { recursive: true });
+    this.watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), path.basename(this.file)));
+    const changed = () => {
+      const keys = this.reload();
+      if (!keys.length) return;
+      this.emitter.fire();
+      this.outside.fire(keys);
+    };
+    this.watcher.onDidChange(changed);
+    this.watcher.onDidCreate(changed);
+    this.watcher.onDidDelete(changed);
   }
 
-  reload(): void {
+  // Rereads the file and returns the keys whose mark changed; our own writes change none.
+  reload(): string[] {
+    let next: Record<string, number> = {};
     try {
       const data = JSON.parse(fs.readFileSync(this.file, "utf-8"));
-      this.seen = data && typeof data.seen === "object" ? data.seen : {};
+      next = data && typeof data.seen === "object" ? data.seen : {};
     } catch {
-      this.seen = {};
+      next = {};
     }
+    const keys = [...new Set([...Object.keys(this.seen), ...Object.keys(next)])].filter((key) => (key in this.seen) !== (key in next));
+    this.seen = next;
+    return keys;
   }
 
   has(key: string): boolean {
@@ -122,6 +144,8 @@ export class Seen {
   }
 
   dispose(): void {
+    this.watcher.dispose();
     this.emitter.dispose();
+    this.outside.dispose();
   }
 }

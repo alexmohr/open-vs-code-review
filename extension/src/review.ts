@@ -587,6 +587,10 @@ export class Review implements vscode.Disposable {
         this.decorate();
         this.seenChanged.fire();
       }, null, this.disposables);
+      // Hunks an agent or another window marked: keep the files' GitHub "viewed" flags in step.
+      this.seenStore.onDidChangeOutside((keys) => {
+        void this.syncViewed(keys).catch((error) => log(`viewed: ${error.message}`));
+      }, null, this.disposables);
     }
     return this.seenStore;
   }
