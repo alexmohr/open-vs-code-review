@@ -824,7 +824,9 @@ export class Review implements vscode.Disposable {
   // The internal command is the only one that can scroll; without it, the diff of the one file.
   private async openMulti(kind: "pr" | "delta", reveal?: { path: string; line: number }): Promise<void> {
     const delta = this.delta;
-    const files = kind === "pr" ? this.files.map((f) => f.path) : (delta?.files || []).map((f) => f.path);
+    const all = kind === "pr" ? this.files.map((f) => f.path) : (delta?.files || []).map((f) => f.path);
+    const single = reveal && vscode.workspace.getConfiguration("review").get<string>("hunkView", "file") === "file";
+    const files = single ? [reveal.path] : all;
     const sides = (filePath: string): [vscode.Uri, vscode.Uri] => kind === "pr"
       ? [this.leftUri(filePath), this.rightUri(filePath)]
       : [this.virtual(filePath, "new", `blob:${delta!.from}`), this.virtual(filePath, "new", `blob:${delta!.to}`)];

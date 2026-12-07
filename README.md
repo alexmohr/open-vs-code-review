@@ -22,7 +22,8 @@ the PR head:
 - the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
-  cursor and jumps to the next unseen one, Ctrl+Alt+N jumps);
+  cursor and jumps to the next unseen one, Ctrl+Alt+N jumps); a hunk opens in the diff of its
+  file alone, or of every file with `review.hunkView` set to `all`;
 - the standards a comment cites, collapsed under it, with their formulas rendered and a link to
   the clause in the standard's own file;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote

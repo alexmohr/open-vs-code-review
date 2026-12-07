@@ -78,6 +78,19 @@
           "type": "boolean",
           "default": true,
           "description": "Show questions to the agent and its answers in their own \"Agent\" thread below a GitHub thread, instead of inside it."
+        },
+        "review.hunkView": {
+          "type": "string",
+          "enum": [
+            "all",
+            "file"
+          ],
+          "default": "file",
+          "description": "What opening a hunk shows: the diff of every file, or only the hunk's file.",
+          "enumDescriptions": [
+            "Every changed file, scrolled to the hunk.",
+            "Only the hunk's file; the next unseen hunk in another file replaces it."
+          ]
         }
       }
     },
