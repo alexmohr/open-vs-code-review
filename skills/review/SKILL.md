@@ -426,12 +426,21 @@ then has no marks.
 
 Read each generated block against its explanation: it must show what the sentence claims.
 
-For every thread that is not `addressed`, add a suggested reply to the author at the end of its
-section, written like a comment (see "Writing the comments"): a Conventional Comments label and a
-one-line subject, then what is still open at the head and the ask. Answer the author's latest
-reply when there is one: for `answered`, say whether the argument holds, and if it does, say so
-and propose resolving instead of pressing the point. VS Code shows it below the thread with a
-"Use as reply" button; it is never posted as it stands.
+For every thread that is not `addressed`, add a suggested reply at the end of its section. It is
+the user speaking to the PR author in a thread the user opened: written like a comment (see
+"Writing the comments"), a Conventional Comments label and a one-line subject, then what is still
+open at the head and the ask. Answer the author's latest reply when there is one.
+
+Resolving is the user's own call, made in VS Code, so the reply never asks or proposes to resolve
+the thread. When the point should be dropped (the author's argument holds, or what is left does
+not belong in this PR), the reply is a sentence or two without a label that concedes it, such as
+"Agreed, this PR does not touch the fallback. Could you track the missing assertion
+separately?", and the explanation above it recommends resolving. Doubts about the thread itself,
+such as the user's comment sitting on the wrong code, go in the explanation too: the reply never
+talks about the thread as if someone else had written it.
+
+VS Code shows the suggestion below the thread with a "Use as reply" button; it is never posted as
+it stands.
 
 ```markdown
 <!-- suggestion -->
