@@ -7,7 +7,7 @@ import {
 } from "./backend";
 import * as gitx from "./git";
 import { forComment } from "./code";
-import { COMMANDS, localize } from "./links";
+import { COMMANDS, command as commandUri, localize } from "./links";
 import * as opencode from "./opencode";
 import { quotesMarkdown, splitContext } from "./cites";
 import * as hunks from "./hunks";
@@ -1173,12 +1173,15 @@ export class Review implements vscode.Disposable {
     const color = VERDICT_COLOR[draft.verdict] || "#888888";
     const verdict = `${badge(`${draft.id} ${draft.verdict.toUpperCase()}`, color)} **${draft.finding}**`;
     const parts = [verdict, draft.body];
-    if (draft.suggestion) parts.push(`${badge("SUGGESTED REPLY", "#1b7c83")}\n\n${draft.suggestion}`);
+    if (draft.suggestion && draft.suggestion !== draft.reply) {
+      parts.push(`${badge("SUGGESTED REPLY", "#1b7c83")}\n\n${draft.suggestion}`,
+        `**[Use as reply](${commandUri("review.useSuggestionOf", [draft.id])})**`);
+    }
     parts.push(draft.reply ? `${badge("REPLY DRAFT", "#1f6feb")}\n\n${draft.reply}` : badge("NO REPLY DRAFT", "#57606a"));
     parts.push(draft.resolve ? badge("RESOLVE ON POST", "#2da44e") : badge("KEEP OPEN", "#57606a"));
     const text = new vscode.MarkdownString(this.links(forComment(parts.filter(Boolean).join("\n\n"))));
     text.supportHtml = true;
-    text.isTrusted = { enabledCommands: COMMANDS };
+    text.isTrusted = { enabledCommands: [...COMMANDS, "review.useSuggestionOf"] };
     const state = !draft.reply ? "review only" : this.replyPosted(draft) ? "reply posted" : "reply not posted";
     return [new Note(text, { name: `Review ${draft.id}` }, "verdict", state)];
   }
@@ -1658,7 +1661,11 @@ export class Review implements vscode.Disposable {
   }
 
   async useSuggestion(thread: vscode.CommentThread): Promise<void> {
-    const draft = this.threadDraft(thread);
+    await this.useSuggestionOf(this.threadDraft(thread)?.id);
+  }
+
+  async useSuggestionOf(id: string | undefined): Promise<void> {
+    const draft = this.state?.threads?.items.find((item) => item.id === id);
     const threads = this.state?.threads;
     if (!draft || !threads || !draft.suggestion) {
       void vscode.window.showInformationMessage("Review: this thread has no suggested reply.");

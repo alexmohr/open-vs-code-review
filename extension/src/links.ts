@@ -4,7 +4,7 @@ export const COMMANDS = ["review.openDiff", "review.openBlob", "review.openRange
 
 export interface LinkContext { slug: string; number: string; host: string; paths: string[] }
 
-function command(name: string, args: unknown[]): string {
+export function command(name: string, args: unknown[]): string {
   return `command:${name}?${encodeURIComponent(JSON.stringify(args))}`;
 }
 

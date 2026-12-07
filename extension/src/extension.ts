@@ -237,6 +237,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.openTerminal", guard(() => current().attachTerminal(true))),
     vscode.commands.registerCommand("review.chooseSession", guard(() => current().session(true))),
     vscode.commands.registerCommand("review.useSuggestion", onThread(/^mine/, (thread) => current().useSuggestion(thread))),
+    vscode.commands.registerCommand("review.useSuggestionOf", guard((id: string) => current().useSuggestionOf(id))),
     vscode.commands.registerCommand("review.toggleDone", onThread(/^(other:gh:|mine:)/, (target) => current().toggleDone(target))),
     vscode.commands.registerCommand("review.openDelta", guard((node: { path: string }) => current().openDelta(node.path))),
     vscode.commands.registerCommand("review.worktree", guard(async () => {
