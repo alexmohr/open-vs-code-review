@@ -88,8 +88,8 @@
           "default": "file",
           "description": "What opening a hunk shows: the diff of every file, or only the hunk's file.",
           "enumDescriptions": [
-            "Every changed file, scrolled to the hunk.",
-            "Only the hunk's file; the next unseen hunk in another file replaces it."
+            "Every changed file in the multi-file diff, which folds unchanged lines, scrolled to the hunk.",
+            "Only the hunk's file, whole, in the plain diff editor."
           ]
         }
       }

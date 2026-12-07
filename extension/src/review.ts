@@ -824,12 +824,21 @@ export class Review implements vscode.Disposable {
   // The internal command is the only one that can scroll; without it, the diff of the one file.
   private async openMulti(kind: "pr" | "delta", reveal?: { path: string; line: number }): Promise<void> {
     const delta = this.delta;
-    const all = kind === "pr" ? this.files.map((f) => f.path) : (delta?.files || []).map((f) => f.path);
-    const single = reveal && vscode.workspace.getConfiguration("review").get<string>("hunkView", "file") === "file";
-    const files = single ? [reveal.path] : all;
+    const files = kind === "pr" ? this.files.map((f) => f.path) : (delta?.files || []).map((f) => f.path);
     const sides = (filePath: string): [vscode.Uri, vscode.Uri] => kind === "pr"
       ? [this.leftUri(filePath), this.rightUri(filePath)]
       : [this.virtual(filePath, "new", `blob:${delta!.from}`), this.virtual(filePath, "new", `blob:${delta!.to}`)];
+    const diffOne = async (at: { path: string; line: number }) => {
+      const [left, right] = sides(at.path);
+      await vscode.commands.executeCommand("vscode.diff", left, right, `${path.basename(at.path)}`,
+        { preview: true, selection: new vscode.Range(at.line - 1, 0, at.line - 1, 0) });
+    };
+    // One file in the plain diff editor, which shows the whole file; the multi-file diff folds
+    // the unchanged lines away.
+    if (reveal && vscode.workspace.getConfiguration("review").get<string>("hunkView", "file") === "file") {
+      await diffOne(reveal);
+      return;
+    }
     const title = kind === "pr" ? `Review ${this.name}` : `Since your review (${delta!.from.slice(0, 7)}..${delta!.to.slice(0, 7)})`;
     const source = vscode.Uri.from({ scheme: SCHEME, path: `/${kind}`, query: new URLSearchParams({ dir: this.backend.dir, multi: kind }).toString() });
     const resources = files.map((filePath) => { const [originalUri, modifiedUri] = sides(filePath); return { originalUri, modifiedUri }; });
@@ -846,9 +855,7 @@ export class Review implements vscode.Disposable {
     } catch (error) {
       log(`multi-file diff: ${error instanceof Error ? error.message : String(error)}`);
       if (reveal) {
-        const [left, right] = sides(reveal.path);
-        await vscode.commands.executeCommand("vscode.diff", left, right, `${path.basename(reveal.path)}`,
-          { preview: true, selection: new vscode.Range(reveal.line - 1, 0, reveal.line - 1, 0) });
+        await diffOne(reveal);
       } else {
         await vscode.commands.executeCommand("vscode.changes", title,
           files.map((filePath) => [vscode.Uri.file(path.join(this.repo, filePath)), ...sides(filePath)]));
