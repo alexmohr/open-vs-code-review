@@ -92,6 +92,11 @@ merging.
 
 Then ask the agent to review a PR ("review PR 123"). When the review is ready, it opens in VS Code.
 
+Or start in VS Code: "Review: Open a PR or MR..." lists the open PRs or MRs of the window's
+repository and takes the URL of any other. It opens the diff and threads for your own comments;
+"Review with Agent" then has an opencode session review it (with `review.agent` set to `listener`,
+it copies the request for you to paste into your agent).
+
 ## Keyboard shortcuts
 
 They act on the comment or thread whose lines hold the cursor. On macOS, Ctrl is Control and Alt
