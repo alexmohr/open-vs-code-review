@@ -51,7 +51,7 @@
         },
         "review.openTerminal": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "When a review opens, start its opencode session in a terminal unless a terminal already shows it."
         },
         "review.terminal": {

@@ -27,7 +27,7 @@ the PR head:
 - the standards a comment cites, collapsed under it, with their formulas rendered and a link to
   the clause in the standard's own file;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote
-  the review, and opens that session in a terminal when none shows it;
+  the review (`review.openTerminal` also opens that session in a terminal when none shows it);
 - your own PR's review threads ("Work on My PR's Review Threads..."): discuss a thread with the
   agent, then "Fix with Agent", which fixes it in your checkout of the PR branch, uncommitted
   ("Fix with Agent and Commit" in the context menu commits it; it never pushes), answers in the
@@ -115,7 +115,7 @@ is Option, and the buttons show the macOS glyphs; elsewhere they spell out the k
 | `review.root` | `/tmp/review` | Where the skill keeps reviews. |
 | `review.worktreeRoot` | empty | Where temporary checkouts go and clones are looked for; empty: next to the clone. |
 | `review.agent` | `opencode` | `listener` only records questions for `review_app.py --wait`. |
-| `review.openTerminal` | `true` | Open the agent session in a terminal when a review opens. |
+| `review.openTerminal` | `false` | Open the agent session in a terminal when a review opens. |
 | `review.terminal` | `terminal` | `kitty`, `iterm` or `terminal` (Terminal.app; `x-terminal-emulator` on Linux). |
 | `review.script` | empty | A `review_app.py` to run instead of the bundled one. |
 
