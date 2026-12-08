@@ -153,9 +153,16 @@ def position(refs, files, comment):
     if not added:
         found["old_line"] = old
     if start != end:
-        found["line_range"] = {
-            name: {"line_code": line_code(path, lines[n][0], n), "type": "new" if lines[n][1] else "old"}
-            for name, n in (("start", start), ("end", end))}
+        found["line_range"] = {"start": range_end(path, lines, start), "end": range_end(path, lines, end)}
+    return found
+
+
+def range_end(path, lines, new):
+    old, added = lines[new]
+    # GitLab stores these as sent; without the line numbers a range's start cannot be read back.
+    found = {"line_code": line_code(path, old, new), "type": "new" if added else "old", "new_line": new}
+    if not added:
+        found["old_line"] = old
     return found
 
 
