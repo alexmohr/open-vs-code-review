@@ -322,6 +322,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.toggleStaged", onDraft((n) => current().setStaged(n))),
     vscode.commands.registerCommand("review.workOnPr", guard(workOnPr)),
     vscode.commands.registerCommand("review.openPr", guard(openPr)),
+    vscode.commands.registerCommand("review.openBranchPr", guard(openBranchPr)),
     vscode.commands.registerCommand("review.reviewWithAgent", guard(() => current().reviewWithAgent())),
     vscode.commands.registerCommand("review.fixThread", onThread(/^(other|agent):gh:/, (target) => current().fix(target))),
     vscode.commands.registerCommand("review.fixAndCommit", guard((target: ThreadTarget) => current().fix(target, true))),
@@ -420,14 +421,14 @@ export function activate(context: vscode.ExtensionContext): void {
     return text ? prTarget(text) : undefined;
   }
 
-  // The URL of the checked-out branch's open PR or MR, if someone has reviewed or commented on it.
-  async function reviewedRequest(folder: string): Promise<string | undefined> {
+  // The checked-out branch's open PR or MR, and whether someone has reviewed or commented on it.
+  async function branchRequest(folder: string): Promise<{ url: string; reviewed: boolean } | undefined> {
     const pr = await run("gh", ["pr", "view", "--json", "url,state,reviews"], folder)
       .then(JSON.parse).catch(() => undefined) as { url: string; state: string; reviews: unknown[] } | undefined;
-    if (pr) return pr.state === "OPEN" && pr.reviews?.length ? pr.url : undefined;
+    if (pr) return pr.state === "OPEN" ? { url: pr.url, reviewed: !!pr.reviews?.length } : undefined;
     const mr = await run("glab", ["mr", "view", "--output", "json"], folder)
       .then(JSON.parse).catch(() => undefined) as { web_url: string; state: string; user_notes_count: number } | undefined;
-    return mr && mr.state === "opened" && mr.user_notes_count ? mr.web_url : undefined;
+    return mr && mr.state === "opened" ? { url: mr.web_url, reviewed: !!mr.user_notes_count } : undefined;
   }
 
   function reviewRoot(): string {
@@ -446,21 +447,29 @@ export function activate(context: vscode.ExtensionContext): void {
     return `${targetDir(parsed)}-threads`;
   }
 
-  // Any PR or MR: its existing review, otherwise a folder with the diff and no comments yet.
-  async function openPr(): Promise<void> {
-    const target = await pickPr("Open a PR or MR", false);
-    const parsed = target && parseTarget(target);
-    if (!target || !parsed) return;
+  // A PR's or MR's existing review, otherwise a folder with the diff and no comments yet.
+  function requestDir(parsed: Target): string {
     const existing = reviewDirs(reviewRoot()).map((item) => item.dir).find((dir) => {
       const found = front(dir).target;
       return !dir.endsWith("-threads") && !!found && !found.local && targetText(found) === targetText(parsed);
     });
-    const dir = existing || targetDir(parsed);
+    return existing || targetDir(parsed);
+  }
+
+  async function fetchRequest(target: string, dir: string): Promise<void> {
     // An agent's review stays at the commit it reviewed.
     if (!fs.existsSync(path.join(dir, "summary.md"))) {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Fetching ${target}` },
         () => prepare(target, dir));
     }
+  }
+
+  async function openPr(): Promise<void> {
+    const target = await pickPr("Open a PR or MR", false);
+    const parsed = target && parseTarget(target);
+    if (!target || !parsed) return;
+    const dir = requestDir(parsed);
+    await fetchRequest(target, dir);
     await fromAgent(dir, folders()[0] || "", "");
   }
 
@@ -486,8 +495,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (review && !review.own) return;
       for (const folder of folders()) {
         if (!(await gitx.isRepo(folder))) continue;
-        const url = await reviewedRequest(folder);
-        const target = url && prTarget(url);
+        const found = await branchRequest(folder);
+        const target = found?.reviewed && prTarget(found.url);
         const dir = target && threadsDir(target);
         if (!target || !dir) continue;
         await prepare(target, dir);
@@ -499,6 +508,25 @@ export function activate(context: vscode.ExtensionContext): void {
       if (review?.own) close();
     }).catch((error) => log(`detect: ${error instanceof Error ? error.message : String(error)}`));
     return detecting;
+  }
+
+  // The checked-out branch's PR without picking it from the list, opened on this checkout
+  // rather than a temporary one.
+  async function openBranchPr(): Promise<void> {
+    for (const folder of folders()) {
+      if (!(await gitx.isRepo(folder))) continue;
+      const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Looking up the branch's PR" },
+        () => branchRequest(folder));
+      const target = found && prTarget(found.url);
+      const parsed = target && parseTarget(target);
+      if (!target || !parsed || parsed.local) continue;
+      const dir = requestDir(parsed);
+      await fetchRequest(target, dir);
+      await context.workspaceState.update(`repo:${dir}`, folder);
+      await open(dir);
+      return;
+    }
+    void vscode.window.showInformationMessage("Review: the checked-out branch has no open PR.");
   }
 
   // Switching or committing moves HEAD; a second later the branch's PR is looked up again.

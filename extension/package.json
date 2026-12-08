@@ -114,7 +114,7 @@
     "viewsWelcome": [
       {
         "view": "review.tree",
-        "contents": "No review open.\n[Open Review](command:review.open)\n[Open a PR or MR](command:review.openPr)"
+        "contents": "No review open.\n[Open Review](command:review.open)\n[Open a PR or MR](command:review.openPr)\n[Open This Branch's PR](command:review.openBranchPr)"
       }
     ],
     "commands": [
@@ -403,6 +403,12 @@
         "icon": "$(git-pull-request-go-to-changes)"
       },
       {
+        "command": "review.openBranchPr",
+        "title": "Open This Branch's PR",
+        "category": "Review",
+        "icon": "$(git-branch)"
+      },
+      {
         "command": "review.reviewWithAgent",
         "title": "Review with Agent",
         "category": "Review",
@@ -555,6 +561,11 @@
         },
         {
           "command": "review.openPr",
+          "when": "view == review.tree",
+          "group": "navigation@5"
+        },
+        {
+          "command": "review.openBranchPr",
           "when": "view == review.tree",
           "group": "navigation@5"
         },
