@@ -1,7 +1,7 @@
 """Local server behind the review's VS Code extension, which edits comments.md and threads.md.
 
 Usage: python3 -I review_app.py <review dir> [--no-open]
-       python3 -I review_app.py --pr <[host/]owner/repo#N> <dir>
+       python3 -I review_app.py --pr <[host/]owner/repo#N | host/group/project!N> <dir>
        python3 -I review_app.py --stop <review dir>
        python3 -I review_app.py --wait <review dir> [--timeout <seconds>] [--once]
        python3 -I review_app.py --answer <review dir> [<question number>] < answer.md
@@ -9,7 +9,8 @@ Usage: python3 -I review_app.py <review dir> [--no-open]
 It serves on 127.0.0.1 with a random port and token, and only reads and writes comments.md and
 threads.md in the review directory. For a PR it reads the commits, their diffs, the conversation
 and every review thread through `gh`, and marks files viewed there, a flag only the user sees.
-Nothing else goes to GitHub; posting stays with the review.
+Nothing else goes to GitHub; posting stays with the review. A GitLab merge request is read through
+`glab`; its viewed flags stay on this machine.
 
 It opens the review in VS Code through the Open VS Code Review extension
 (alexmohr.open-vs-code-review), which also bundles these scripts. It records the opencode session
@@ -61,6 +62,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build_review as br  # noqa: E402
 import review_github  # noqa: E402
+import review_gitlab  # noqa: E402
+import gitlab_api as gl  # noqa: E402
 
 # Injected text, such as an author's reply quoted in threads.md, must never run as script.
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -213,7 +216,9 @@ def new_sections(src, adds, diff):
     if diff is None:
         raise ValueError("no pr.diff to anchor a new comment in")
     files = br.parse_diff(diff)
-    target, commit = br.TARGET.search(src), front(src)[1]
+    target, commit = br.find_target(src), front(src)[1]
+    if target:
+        target.positions = gl.positions(diff)
     number = max((int(n) for n in re.findall(r"^## (\d+)\. ", src, re.M)), default=0)
     out = []
     for add in adds:
@@ -265,7 +270,9 @@ def save_comments(src, change, diff=None):
         out[-1] = out[-1].rstrip("\n") + "\n\n"
     text = head + "".join(out + new_sections(src, change.get("adds") or [], diff))
     text = text.rstrip("\n") + "\n"
-    target, commit = br.TARGET.search(text), front(text)[1]
+    target, commit = br.find_target(text), front(text)[1]
+    if target and diff:
+        target.positions = gl.positions(diff)
     if br.SUMMARY.search(text) and br.HEADING.search(text):
         text = br.SUMMARY.sub(lambda _: "\n\n" + br.summary(text, target, commit) + "\n\n", text, count=1)
     return text
@@ -384,14 +391,15 @@ class Review:
         }
 
     def github(self):
-        """The PR on GitHub, or None for a local review."""
+        """The PR on GitHub or MR on GitLab, or None for a local review."""
         src = read(self.comments) or read(self.threads) or ""
-        target = br.TARGET.search(src)
+        target = br.find_target(src)
         if not target:
             return None, ""
         key = target.group(0)
         if getattr(self, "_github", (None, None))[0] != key:
-            self._github = (key, review_github.Seen(target))
+            forge = review_gitlab if target.gitlab else review_github
+            self._github = (key, forge.Seen(target))
             self.known = set()
         return self._github[1], front(src)[1]
 
@@ -399,7 +407,7 @@ class Review:
         """The user's reply to a reviewer, posted when they click to post it."""
         pr, _ = self.github()
         if pr is None:
-            raise ValueError("a local review has no threads on GitHub")
+            raise ValueError("a local review has no threads to reply to")
         thread, body = request.get("thread"), request.get("body") or ""
         if not isinstance(thread, str) or not thread:
             raise ValueError("no thread")
@@ -422,7 +430,7 @@ class Review:
     def commit_diff(self, sha):
         pr, _ = self.github()
         if pr is None:
-            raise ValueError("a local review has no commits on GitHub")
+            raise ValueError("a local review has no commits to show")
         files = diff_view(pr.commit(sha, self.known))
         _, head = self.github()
         # Each new line of the commit at its line at the review's head, where it is still there,
@@ -530,9 +538,9 @@ class Chat:
     def ask(self, text, about, mode=None, checkout=None):
         if not isinstance(about, str) or not ABOUT.fullmatch(about):
             raise ValueError("a question is about one comment (c<n>), thread (T<n>), diff lines "
-                             "(L:<path>:<lines>), a GitHub thread (gh:<url>) or posting (post)")
+                             "(L:<path>:<lines>), a review thread (gh:<url>) or posting (post)")
         if mode not in (None, "fix", "commit") or (mode and not about.startswith("gh:")):
-            raise ValueError("only a GitHub thread can be sent to fix")
+            raise ValueError("only a review thread can be sent to fix")
         if checkout is not None and (not isinstance(checkout, str) or not os.path.isdir(checkout)):
             raise ValueError("the checkout is not a directory")
         text = str(text or "").replace("\r\n", "\n").strip()
@@ -588,12 +596,12 @@ def diff_lines(directory, about):
 
 
 def gh_thread(directory, url):
-    """A GitHub review thread as the session reads it: where it is and what was said."""
+    """A PR or MR review thread as the session reads it: where it is and what was said."""
     try:
         pr, _ = Review(directory).github()
         found = next((t for t in pr.page()["threads"] if t["comments"] and t["comments"][0]["url"] == url), None)
     except Exception as error:  # the thread is still named by its URL
-        return f"(could not read the thread from GitHub: {error})"
+        return f"(could not read the thread: {error})"
     if not found:
         return "(the thread is no longer on the PR)"
     where = f"{found['path']}:{found['line'] or found['original']}"
@@ -608,7 +616,7 @@ def heading(directory, about):
     if about.startswith("L:"):
         return diff_lines(directory, about)[0]
     if about.startswith("gh:"):
-        return f"the GitHub review thread {about[3:]}"
+        return f"the review thread {about[3:]}"
     name, pattern = (("comments.md", rf"^## {about[1:]}\. .*$") if about.startswith("c")
                      else ("threads.md", rf"^## {about} .*$"))
     found = re.search(pattern, read(os.path.join(directory, name)) or "", re.M)
@@ -653,7 +661,7 @@ def delivery(directory, questions, once=False):
     if any(q.get("about") == "post" for q in questions):
         return f"""The user clicked Post on the review page of {directory}. That is the explicit OK
 to post this review (step 5 of the review skill): re-read comments.md and threads.md, check the
-head, create or append to the pending review, verify it, and act on the thread choices. Never
+head, create or append to the pending review (draft notes on GitLab), verify it, and act on the thread choices. Never
 submit it. Then report to the page what was posted (the review URL, comments added, replies,
 resolved threads, or what blocked posting){" and listen again" if not once else ""}:
 
@@ -701,7 +709,7 @@ otherwise in the foreground with --timeout 540, again after each exit 3.""")
 # Questions on the reviewers' threads of the user's own PR, and requests to fix them.
 THREADS = """
 
-A question about a GitHub review thread: read the thread and the code and discuss it with the
+A question about a review thread: read the thread and the code and discuss it with the
 user; change nothing until a fix request asks."""
 FIX = """ A fix request is about a reviewer's point on the user's
 own PR, to address in the checkout it names. The user's words in the request come first: when they
@@ -709,7 +717,7 @@ say what to do, do that, and only say so if you think it is wrong. Without such 
 reviewer's point against the code; if it does not hold, change nothing and say why. Otherwise make
 the smallest change that addresses it, follow the repository's own rules (AGENTS.md, CLAUDE.md,
 contributing guides) and run its relevant checks. Leave the change uncommitted (unless it is a
-fix-and-commit request), never push and never write to GitHub. Always answer, also when you change
+fix-and-commit request), never push and never write to GitHub or GitLab. Always answer, also when you change
 nothing: a short summary of what you changed, file by file, and which checks ran with what result.
 End the answer with a `### Reply` section: a short reply to the reviewer, in the user's voice, that
 the user may post."""
@@ -991,9 +999,9 @@ def prepare(directory, target):
     """A folder for a PR without a review, for its author working on the reviewers' threads: the
     PR's diff and facts at its head and a comments.md with no comments. Run again, it moves to the
     new head, unless comments were drafted in it."""
-    match = br.TARGET.search(f"target: {target}")
+    match = br.find_target(f"target: {target}")
     if not match:
-        sys.exit("the PR must be [host/]owner/repo#N")
+        sys.exit(f"the PR must be {br.TARGET_FORM}")
     host, repo, number = match.groups()
     command = ["gh", "pr"]
     where = ["-R", f"{host}/{repo}" if host else repo]
@@ -1004,7 +1012,12 @@ def prepare(directory, target):
             sys.exit(result.stderr.strip() or result.stdout.strip())
         return result.stdout
 
-    info = gh("view", number, "--json", PR_FIELDS)
+    if match.gitlab:
+        facts, diff, _ = gl.facts(match)
+        info = json.dumps(facts)
+    else:
+        info = gh("view", number, "--json", PR_FIELDS)
+        diff = None
     head = json.loads(info)["headRefOid"]
     os.makedirs(directory, exist_ok=True)
     comments = os.path.join(directory, "comments.md")
@@ -1013,7 +1026,7 @@ def prepare(directory, target):
         print(f"{directory} has drafted comments; left at its commit", file=sys.stderr)
     else:
         write(os.path.join(directory, "pr.json"), info)
-        write(os.path.join(directory, "pr.diff"), gh("diff", number))
+        write(os.path.join(directory, "pr.diff"), gh("diff", number) if diff is None else diff)
         write(comments, f"---\ntarget: {target}\ncommit: {head}\n---\n")
     print(directory)
 
@@ -1023,7 +1036,10 @@ def main():
     if argv[:1] == ["--pr"]:
         if len(argv) != 3:
             sys.exit(__doc__)
-        return prepare(os.path.abspath(argv[2]), argv[1])
+        try:
+            return prepare(os.path.abspath(argv[2]), argv[1])
+        except ValueError as error:
+            sys.exit(str(error))
     if "--timeout" in argv:
         at = argv.index("--timeout")
         value = argv[at + 1] if at + 1 < len(argv) else ""

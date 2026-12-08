@@ -23,6 +23,7 @@ import threading
 import time
 
 import build_review as br
+import gitlab_api as gl
 
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "review", "seen")
 PRUNED = os.path.join(CACHE, ".pruned")
@@ -81,7 +82,7 @@ class Seen:
     lock = threading.Lock()
 
     def __init__(self, target):
-        """`target` is the build_review.TARGET match of the review's front matter."""
+        """`target` is the build_review.Target of the review's front matter."""
         self.target = target
         self.host, repo, number = target.groups()
         self.owner, self.name = repo.split("/")
@@ -257,16 +258,25 @@ def prune():
             if not name.endswith(".json"):
                 continue
             path = os.path.join(root, name)
-            host, owner, repo = os.path.relpath(root, CACHE).split(os.sep)[-3:]
-            prefix = "" if host == "github.com" else f"{host}/"
-            command = ["gh", "pr", "view", name[:-5], "-R", f"{prefix}{owner}/{repo}", "--json", "state",
-                       "--jq", ".state"]
+            parts = os.path.relpath(root, CACHE).split(os.sep)
+            if parts[0] == "gitlab":
+                command = gl.command(parts[1], f"projects/{parts[2]}/merge_requests/{name[:-5]}")
+            else:
+                host, owner, repo = parts[-3:]
+                prefix = "" if host == "github.com" else f"{host}/"
+                command = ["gh", "pr", "view", name[:-5], "-R", f"{prefix}{owner}/{repo}", "--json", "state",
+                           "--jq", ".state"]
             try:
                 result = subprocess.run(command, capture_output=True, timeout=60)
             except (OSError, subprocess.TimeoutExpired):
                 continue
             # Only a definite answer removes a record; a network error keeps it for the next run.
-            if result.returncode == 0 and result.stdout.decode().strip() in ("CLOSED", "MERGED"):
+            if result.returncode != 0:
+                continue
+            state = result.stdout.decode().strip()
+            if parts[0] == "gitlab":
+                state = str(json.loads(state).get("state")).upper()
+            if state in ("CLOSED", "MERGED"):
                 os.remove(path)
     for root, dirs, names in os.walk(CACHE, topdown=False):
         if root != CACHE and not dirs and not names:

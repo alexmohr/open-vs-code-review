@@ -1,5 +1,8 @@
 """Build a pending GitHub review payload from a review comments file.
 
+For a GitLab merge request (`target: host/group/project!N`), `--append -` creates the comments as
+draft notes, and `--threads -` and `--post-one` act on the merge request; there is no payload.
+
 Usage: python3 -I build_review.py comments.md > review.json
        python3 -I build_review.py --context pr.diff comments.md
        python3 -I build_review.py --code pr.diff threads.md threads.jsonl
@@ -49,6 +52,10 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+# -I keeps the script's directory off sys.path; gitlab_api.py sits next to this file.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gitlab_api as gl  # noqa: E402
+
 # The leading `<n>. ` is only a handle for the user; it is not posted.
 HEADING = re.compile(r"^## (?:\d+\. )?(\S+):(\d+)(?:-(\d+))?\s*$", re.M)
 
@@ -58,7 +65,32 @@ CONTEXT = re.compile(rf"\n*^{CONTEXT_START}$(?:(?!^## |^{CONTEXT_START}$).)*?^{C
 # Any leftover, however mangled, means private text could be posted.
 PRIVATE = re.compile(r"<!--\s*(?:/?context|cite)\b")
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-TARGET = re.compile(r"^target:\s*(?:([^/\s]+)/)?([^/\s]+/[^/\s#]+)#(\d+)\s*$", re.M)
+GITHUB_TARGET = re.compile(r"^target:\s*(?:([^/\s]+)/)?([^/\s]+/[^/\s#]+)#(\d+)\s*$", re.M)
+
+
+class Target:
+    """The review's PR or MR; `groups()` is (host, repo, number), the host None for github.com."""
+
+    def __init__(self, match, gitlab):
+        self.match, self.gitlab = match, gitlab
+        # Set from the diff, for GitLab's line anchors.
+        self.positions = {}
+
+    def groups(self):
+        return self.match.groups()
+
+    def group(self, n):
+        return self.match.group(n)
+
+
+def find_target(src):
+    if match := gl.TARGET.search(src):
+        return Target(match, True)
+    match = GITHUB_TARGET.search(src)
+    return Target(match, False) if match else None
+
+
+TARGET_FORM = "[host/]owner/repo#N or host/group/project!N"
 
 CODE = re.compile(r"^<!-- code: ([^\n]+?):(\d+)(?:-(\d+))? -->$", re.M)
 THREAD = re.compile(r"^<!-- thread: (\S+) -->$", re.M)
@@ -145,7 +177,9 @@ def matches(source, hunks):
 
 def head_versions(target, name, commit, path):
     """Candidate contents of the file at the reviewed head, most likely first."""
-    if target:
+    if target and target.gitlab:
+        commands = [gl.file_command(target, commit, path)]
+    elif target:
         host, repo, _ = target.groups()
         command = ["gh", "api", f"repos/{repo}/contents/{quote(path)}?ref={commit}"]
         command += ["-H", "Accept: application/vnd.github.raw"]
@@ -259,17 +293,34 @@ def citations(heading, section):
     return [line for cite in cites for line in quotation(*cite)]
 
 
-def links(target, commit, path, start, end, in_diff):
+def diff_url(target, path, start, end):
+    """The link to the lines in the PR's or MR's diff."""
+    if target.gitlab:
+        lines = target.positions.get(path, (None, {}))[1]
+        anchor = gl.line_code(path, lines[start][0], start) if start in lines else None
+        return f"{gl.mr_url(target)}/diffs" + (f"#{anchor}" if anchor else "")
     host, repo, number = target.groups()
-    base = f"https://{host or 'github.com'}/{repo}"
     digest = hashlib.sha256(path.encode()).hexdigest()
     anchor = f"R{start}" if start == end else f"R{start}-R{end}"
-    lines = f"L{start}" if start == end else f"L{start}-L{end}"
+    return f"https://{host or 'github.com'}/{repo}/pull/{number}/files#diff-{digest}{anchor}"
+
+
+def blob_url(target, commit, path, start, end):
+    host, repo, _ = target.groups()
     # Rendered file types ignore line anchors unless the source view is requested.
     plain = "?plain=1" if path.lower().endswith((".md", ".rst", ".adoc")) else ""
-    blob = f"[file at {commit[:10]}]({base}/blob/{commit}/{quote(path)}{plain}#{lines})"
+    if target.gitlab:
+        lines = f"L{start}" if start == end else f"L{start}-{end}"
+        return f"{gl.web(target)}/-/blob/{commit}/{quote(path)}{plain}#{lines}"
+    lines = f"L{start}" if start == end else f"L{start}-L{end}"
+    return f"https://{host or 'github.com'}/{repo}/blob/{commit}/{quote(path)}{plain}#{lines}"
+
+
+def links(target, commit, path, start, end, in_diff):
+    blob = f"[file at {commit[:10]}]({blob_url(target, commit, path, start, end)})"
     # The PR diff has no anchor for a line it does not show.
-    return f"[PR diff]({base}/pull/{number}/files#diff-{digest}{anchor}) | {blob}" if in_diff else blob
+    name = "MR diff" if target.gitlab else "PR diff"
+    return f"[{name}]({diff_url(target, path, start, end)}) | {blob}" if in_diff else blob
 
 
 def excerpt_lines(rows, start, end, crumbs=()):
@@ -320,11 +371,7 @@ def summary(src, target, commit):
         where = f"{file}:{start}" if start == end else f"{file}:{start}-{end}"
         where = f"`{where}`"
         if target:
-            digest = hashlib.sha256(file.encode()).hexdigest()
-            anchor = f"R{start}" if start == end else f"R{start}-R{end}"
-            host, repo, number = target.groups()
-            url = f"https://{host or 'github.com'}/{repo}/pull/{number}/files#diff-{digest}{anchor}"
-            where = f"[{where}]({url})"
+            where = f"[{where}]({diff_url(target, file, start, end)})"
         handle = numbers[n] if n < len(numbers) else ""
         cell = subject.replace("|", "\\|")
         rows.append(f"| {handle} | {label} | {where} | {cell} |")
@@ -334,12 +381,15 @@ def summary(src, target, commit):
 def add_context(diff_path, path):
     src = SUMMARY.sub("\n\n", CONTEXT.sub("", open(path, encoding="utf-8").read()))
     commit = front_matter_commit(src)
-    target = TARGET.search(src)
+    target = find_target(src)
     local = re.search(r"^target:\s*local:(\S+)", src, re.M)
     if not target and not local:
-        sys.exit("`target:` must be [host/]owner/repo#N or local:<name>")
+        sys.exit(f"`target:` must be {TARGET_FORM} or local:<name>")
     with open(diff_path, "rb") as diff:
-        files = parse_diff(diff.read().decode("utf-8", errors="replace"))
+        text = diff.read().decode("utf-8", errors="replace")
+    files = parse_diff(text)
+    if target:
+        target.positions = gl.positions(text)
     parts = HEADING.split(src)
     headings = list(HEADING.finditer(src))
     # A review with no findings has no comment to anchor or table to add.
@@ -398,16 +448,24 @@ def invert(patch):
 
 def interdiff(target, base, head):
     """The changes from `base` to `head`, as parse_diff gives them, keyed by the new path, and
-    the inverted changes keyed by the old path; None if GitHub has none."""
+    the inverted changes keyed by the old path; None if the server has none."""
     host, repo, _ = target.groups()
-    command = ["gh", "api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".files"]
-    command += ["--hostname", host] if host else []
+    if target.gitlab:
+        command = gl.command(host, f"{gl.project(repo)}/repository/compare?from={base}&to={head}")
+    else:
+        command = ["gh", "api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".files"]
+        command += ["--hostname", host] if host else []
     result = subprocess.run(command, capture_output=True)
     if result.returncode != 0:
         sys.stderr.write(result.stderr.decode(errors="replace"))
         return None
+    found = json.loads(result.stdout)
+    if target.gitlab:
+        found = [{"filename": d["new_path"], "previous_filename": d["old_path"], "patch": d["diff"].rstrip("\n"),
+                  "status": "removed" if d.get("deleted_file") else "modified"}
+                 for d in found["diffs"] if d.get("diff")]
     text, back = [], []
-    for change in json.loads(result.stdout):
+    for change in found:
         # GitHub leaves out the patch of a large or binary file.
         if "patch" not in change:
             continue
@@ -445,9 +503,11 @@ def thread_block(target, commit, thread, back=None):
     since = first["originalCommit"]["oid"]
     path, line = thread["path"], thread["originalLine"]
     start = thread.get("originalStartLine") or line
-    at = f"{base}/blob/{since}/{quote(path)}#L{start}" + (f"-L{line}" if start != line else "")
+    at = blob_url(target, since, path, start, line)
+    changed = (f"{gl.web(target)}/-/compare/{since}...{commit}" if target.gitlab
+               else f"{base}/pull/{number}/files/{since}..{commit}")
     head = [
-        f"[thread]({first['url']}) | [changes since]({base}/pull/{number}/files/{since}..{commit})",
+        f"[thread]({first['url']}) | [changes since]({changed})",
         "",
     ]
     subject = next(line for line in first["body"].split("\n") if line.strip())
@@ -483,16 +543,18 @@ def thread_summary(src, threads):
 def add_code(diff_path, path, threads_path):
     src = SUMMARY.sub("\n\n", CONTEXT.sub("", open(path, encoding="utf-8").read()))
     commit = front_matter_commit(src)
-    target = TARGET.search(src)
+    target = find_target(src)
     if not target:
-        sys.exit("`target:` must be [host/]owner/repo#N")
+        sys.exit(f"`target:` must be {TARGET_FORM}")
     if "<!-- code:" in CODE.sub("", src) or "<!-- thread:" in THREAD.sub("", src):
         sys.exit("file unchanged: malformed code or thread line")
     with open(threads_path, encoding="utf-8") as lines:
         threads = [json.loads(line) for line in lines if line.strip()]
     by_url = {t["comments"]["nodes"][0]["url"]: t for t in threads}
     with open(diff_path, "rb") as diff:
-        files = parse_diff(diff.read().decode("utf-8", errors="replace"))
+        text = diff.read().decode("utf-8", errors="replace")
+    files = parse_diff(text)
+    target.positions = gl.positions(text)
     sources, changes, failed = {}, {}, []
 
     def rows_since(file, since):
@@ -609,6 +671,9 @@ def payload(path, src=None, staged_only=True):
 
 
 def build(path):
+    with open(path, encoding="utf-8") as comments_file:
+        if gl.TARGET.search(comments_file.read()):
+            sys.exit("a GitLab merge request takes no payload; use `--append - <comments.md>`")
     json.dump(payload(path), sys.stdout, ensure_ascii=False, indent=1)
 
 
@@ -645,12 +710,21 @@ def pending_comments(host, review):
         after = page["pageInfo"]["endCursor"]
 
 
+def read_diff(comments_path):
+    with open(os.path.join(os.path.dirname(os.path.abspath(comments_path)), "pr.diff"), "rb") as diff:
+        return diff.read().decode("utf-8", errors="replace")
+
+
 def append(review, path):
     comments = payload(path)["comments"]
     with open(path, encoding="utf-8") as comments_file:
-        target = TARGET.search(comments_file.read())
+        src = comments_file.read()
+    target = find_target(src)
     if not target:
-        sys.exit("`target:` must be [host/]owner/repo#N")
+        sys.exit(f"`target:` must be {TARGET_FORM}")
+    if target.gitlab:
+        gl.add_drafts(target, front_matter_commit(src), comments, read_diff(path))
+        return
     host = target.group(1)
     existing = pending_comments(host, review)
     added = skipped = 0
@@ -679,13 +753,23 @@ def append(review, path):
     print(f"{added} added, {skipped} skipped, {len(existing)} comments were already there")
 
 
+def post_github(target, fields):
+    host, repo, pr = target.groups()
+    command = ["gh", "api", "--method", "POST", f"repos/{repo}/pulls/{pr}/comments", "--input", "-"]
+    command += ["--hostname", host] if host else []
+    result = subprocess.run(command, input=json.dumps(fields).encode(), capture_output=True)
+    if result.returncode != 0:
+        sys.exit((result.stdout + result.stderr).decode(errors="replace"))
+    return json.loads(result.stdout)["html_url"]
+
+
 def post_one(number, path):
     """Publish one comment as a single review comment, outside any review."""
     with open(path, encoding="utf-8") as comments_file:
         src = comments_file.read()
-    target = TARGET.search(src)
+    target = find_target(src)
     if not target:
-        sys.exit("`target:` must be [host/]owner/repo#N")
+        sys.exit(f"`target:` must be {TARGET_FORM}")
     heading = re.search(rf"^## {re.escape(number)}\. .*$", src, re.M)
     if not heading:
         sys.exit(f"no comment {number}")
@@ -697,14 +781,10 @@ def post_one(number, path):
     # Posting one comment is its own OK from the user.
     comments = payload(path, head + section, staged_only=False)["comments"]
     comment = comments[0]
-    fields = {"commit_id": front_matter_commit(src), **comment}
-    host, repo, pr = target.groups()
-    command = ["gh", "api", "--method", "POST", f"repos/{repo}/pulls/{pr}/comments", "--input", "-"]
-    command += ["--hostname", host] if host else []
-    result = subprocess.run(command, input=json.dumps(fields).encode(), capture_output=True)
-    if result.returncode != 0:
-        sys.exit((result.stdout + result.stderr).decode(errors="replace"))
-    url = json.loads(result.stdout)["html_url"]
+    if target.gitlab:
+        url = gl.post(target, front_matter_commit(src), comment, read_diff(path))
+    else:
+        url = post_github(target, {"commit_id": front_matter_commit(src), **comment})
     marked = section.replace(heading.group(0), f"{heading.group(0)}\n\n<!-- posted: {url} -->", 1)
     temporary = f"{path}.tmp-{os.getpid()}"
     with open(temporary, "w", encoding="utf-8") as out:
@@ -770,21 +850,25 @@ def thread_actions(path):
 
 def act_on_threads(review, path, threads_path):
     with open(path, encoding="utf-8") as report:
-        target = TARGET.search(report.read())
+        target = find_target(report.read())
     if not target:
-        sys.exit("`target:` must be [host/]owner/repo#N")
+        sys.exit(f"`target:` must be {TARGET_FORM}")
     host = target.group(1)
     with open(threads_path, encoding="utf-8") as lines:
         ids = {t["comments"]["nodes"][0]["url"]: t.get("id") for t in map(json.loads, filter(str.strip, lines))}
     plan = thread_actions(path)
-    if any(reply for *_, reply in plan) and review == "-":
+    # GitLab has no review object: a draft reply needs none.
+    if not target.gitlab and any(reply for *_, reply in plan) and review == "-":
         sys.exit("replies need the node id of a PENDING review")
-    if review != "-":
+    if not target.gitlab and review != "-":
         pending_comments(host, review)
     for handle, url, resolve, reply in plan:
         thread = ids.get(url)
         if not thread:
             sys.exit(f"{handle}: no thread id for {url} in {threads_path}; fetch the threads with `id`")
+        if target.gitlab:
+            gl.act_on_thread(target, handle, thread, resolve, reply)
+            continue
         node = graphql(host, THREAD_STATE, {"id": thread})["node"]
         bodies = {c["body"].replace("\r\n", "\n") for c in node["comments"]["nodes"]}
         if reply and reply in bodies:
@@ -802,7 +886,7 @@ def act_on_threads(review, path, threads_path):
             print(f"{handle}: nothing to do")
 
 
-if __name__ == "__main__":
+def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--context":
         add_context(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == "--code":
@@ -819,3 +903,10 @@ if __name__ == "__main__":
         build(sys.argv[1])
     else:
         sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ValueError as error:
+        sys.exit(str(error))

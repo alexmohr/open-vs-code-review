@@ -1,7 +1,7 @@
 ---
 name: review
-description: Review a GitHub PR, a branch, a path or the current local diff in depth. Research runs in narrow parallel subagents, every finding is independently verified, the result is an editable comments file in /tmp, and for a PR it is posted as a pending (draft) GitHub review that only the user submits. For a PR it also reports whether the findings in the user's own review threads are addressed. Optionally measured against a standard, another repo or an issue. Use for /review, "review this PR", "review my changes", "compare a PR against a standard", or "draft review comments".
-argument-hint: "[PR URL | owner/repo#N | branch | path] [instructions]"
+description: Review a GitHub PR, a GitLab merge request, a branch, a path or the current local diff in depth. Research runs in narrow parallel subagents, every finding is independently verified, the result is an editable comments file in /tmp, and for a PR it is posted as a pending (draft) GitHub review that only the user submits. For a PR it also reports whether the findings in the user's own review threads are addressed. Optionally measured against a standard, another repo or an issue. Use for /review, "review this PR", "review my changes", "compare a PR against a standard", or "draft review comments".
+argument-hint: "[PR or MR URL | owner/repo#N | host/group/project!N | branch | path] [instructions]"
 ---
 
 # review
@@ -14,6 +14,9 @@ The review is the user's, not yours. You research, verify, draft comments the us
 post as written, and create an unsubmitted GitHub review. The user reads it in VS Code and
 submits it on GitHub. Never submit, approve or request changes yourself.
 
+A GitLab merge request works the same way. Read "GitLab merge requests" at the end first: it
+replaces every `gh` command and the pending review below.
+
 ## 1. Target and scope (before any research)
 
 Settle what is reviewed. Accept what the user gave, in this order:
@@ -21,6 +24,7 @@ Settle what is reviewed. Accept what the user gave, in this order:
 | Argument | Target |
 |---|---|
 | PR number, `owner/repo#N` or PR URL | that PR (can be posted) |
+| `host/group/project!N` or MR URL | that GitLab MR (can be posted) |
 | branch name | `git diff <base>...<branch>` (no PR, cannot be posted) |
 | file or directory path | those files in the working tree (cannot be posted) |
 | nothing | uncommitted changes, else the current branch against its base (cannot be posted) |
@@ -533,3 +537,38 @@ not an OK. After posting from VS Code, report the result to it with `--answer`.
 
 Never pass `event`, never call the submit endpoint, and never delete the pending review or change
 what is already in it unless the user asks.
+
+## GitLab merge requests
+
+"PR" above includes a merge request (MR). The target is `<host>/<group>[/<subgroup>]/<project>!<N>`;
+write it exactly so in the front matter of `comments.md` and `threads.md`, and use
+`D=/tmp/review/<host>-<group>-<project>-<N>`. `glab` must be logged in to the host; when it is not,
+ask the user to run `glab auth login --hostname <host>`.
+
+Step 1, instead of the `gh` commands and the GraphQL query:
+
+```bash
+python3 -I ~/.agents/skills/review/scripts/gitlab_api.py --fetch <target> "$D"
+```
+
+It writes `pr.json`, `pr.diff` and `threads.jsonl` (the user's published threads) and prints the
+head commit and its pipeline. The context, code and stage commands of step 4 work unchanged.
+
+Step 5, instead of items 2 to 6. There is no review object: the comments become draft notes,
+which only the user sees until they submit their review on GitLab.
+
+```bash
+python3 -I ~/.agents/skills/review/scripts/gitlab_api.py --head <target>   # must equal `commit:`
+python3 -I ~/.agents/skills/review/scripts/build_review.py --append - "$D/comments.md"
+python3 -I ~/.agents/skills/review/scripts/build_review.py --threads - "$D/threads.md" "$D/threads.jsonl"
+```
+
+`--append` skips a comment that is already a draft and fails when GitLab cannot anchor one.
+`--threads` adds replies as draft notes and resolves at once. A line starting with `/` such as
+`/approve` or `/merge` is a GitLab quick action; the scripts refuse it, so reword. Never publish
+the drafts, never call `bulk_publish`, `publish`, `approve` or `merge`. Give the user the URL of
+the MR's changes, where they submit the review.
+
+GitLab keeps no per-file viewed flag that can be read, so files marked viewed in VS Code stay on
+this machine.
+
