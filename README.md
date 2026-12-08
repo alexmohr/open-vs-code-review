@@ -1,6 +1,6 @@
 # Open VS Code Review
 
-Review GitHub pull requests with an AI agent, then read, refine and post the review in VS Code.
+Review GitHub pull requests and GitLab merge requests with an AI agent, then read, refine and post the review in VS Code.
 
 The agent (opencode, or any harness that runs agent skills) reviews a PR with the `review` skill:
 research in narrow subagents, every finding verified by a read-only `review-verifier`, the result
@@ -35,7 +35,8 @@ the PR head:
 - on a branch with an open, reviewed PR, its review threads on your files without being asked
   (setting `review.autoOpen`), with the reviewers' avatars;
 - links to the PR open in VS Code instead of the browser;
-- the temporary checkout is removed when the window closes, or on "Clean Up".
+- the temporary checkout is removed when the window closes, or on "Clean Up", unless it has
+  uncommitted changes or unpushed commits.
 
 Nothing is submitted for you: posting creates a pending GitHub review that you submit yourself.
 
@@ -49,7 +50,9 @@ Nothing is submitted for you: posting creates a pending GitHub review that you s
 
 ## Install
 
-Requirements: VS Code 1.95+, Node.js 20+, Python 3.10+, git and an authenticated `gh` CLI.
+Requirements: VS Code 1.95+, Node.js 20+, Python 3.10+, git and an authenticated `gh` CLI, for GitLab merge requests an authenticated `glab` CLI
+(`glab auth login --hostname <host>`). On GitLab the review is posted as draft notes, and files
+marked viewed stay on your machine.
 For the agent connection, [opencode](https://opencode.ai) with its background server.
 
 The skill and the subagent, for opencode:
