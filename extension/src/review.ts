@@ -13,7 +13,7 @@ import { quotesMarkdown, splitContext } from "./cites";
 import * as hunks from "./hunks";
 import * as terminal from "./terminal";
 import * as worktrees from "./worktree";
-import { Target, folders, forgeName, headRef, headWorktree, openWindow, parseTarget, requestName } from "./launch";
+import { Target, folders, forgeName, headRef, headWorktree, openWindow, parseTarget, requestName, targetText } from "./launch";
 
 export { parseTarget };
 
@@ -277,7 +277,7 @@ export class Review implements vscode.Disposable {
     if (!session) {
       log("terminal: no opencode session known for this review");
       // The PR's own session is made with its first question; until then there is none to show.
-      if (!force && !this.own) {
+      if (!force && !this.own && !this.unreviewed) {
         void vscode.window.showInformationMessage(`Review: which opencode session runs ${this.name}?`, "Choose Session")
           .then((answer) => answer && this.attachTerminal(true));
       }
@@ -428,6 +428,7 @@ export class Review implements vscode.Disposable {
     this.pollWhilePending();
     void this.loadDelta().catch((error) => log(`since review: ${error.message}`));
     void vscode.commands.executeCommand("setContext", "review.canPost", !!this.target && !this.target.local);
+    void vscode.commands.executeCommand("setContext", "review.unreviewed", this.unreviewed);
     this.changed.fire();
   }
 
@@ -1315,6 +1316,30 @@ export class Review implements vscode.Disposable {
     return path.basename(this.backend.dir).endsWith("-threads");
   }
 
+  // A PR or MR opened from the list, which no agent has reviewed: the skill writes summary.md.
+  get unreviewed(): boolean {
+    return !!this.target && !this.target.local && !this.own && !fs.existsSync(path.join(this.backend.dir, "summary.md"));
+  }
+
+  async reviewWithAgent(): Promise<void> {
+    if (!this.target || this.target.local) throw new Error("only a PR or MR can be reviewed from here");
+    const config = vscode.workspace.getConfiguration("review");
+    const text = `Use the review skill to review ${targetText(this.target)}. Use ${this.backend.dir} as its review `
+      + `directory; it was opened from VS Code and may already hold pr.json, pr.diff and comments.md. Keep every `
+      + `section already in comments.md as it is, with its markers, and give yours the next unused numbers.`;
+    if (config.get<string>("agent") !== "opencode") {
+      await vscode.env.clipboard.writeText(text);
+      void vscode.window.showInformationMessage("Review: the request is on the clipboard; paste it into your agent.");
+      return;
+    }
+    const answer = await vscode.window.showInformationMessage(`Start an agent review of ${requestName(this.target)}?`,
+      { modal: true, detail: "It runs in an opencode session, shown in a terminal for its progress and tool approvals." }, "Start");
+    if (!answer) return;
+    const command = config.get<string>("opencode") || "opencode";
+    await opencode.prompt(command, this.sessionId() || await this.newSession(), text);
+    await this.attachTerminal(true);
+  }
+
   // The GitHub thread behind an editor thread: one the review does not track, or one of the
   // user's earlier threads that threads.md tracks.
   private ghThread(thread: vscode.CommentThread): GhThread | undefined {
@@ -1433,7 +1458,7 @@ export class Review implements vscode.Disposable {
   private async nudge(): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
     if (config.get<string>("agent") !== "opencode" || this.chat.listening) return;
-    const session = await this.session() || (this.own ? await this.newSession() : undefined);
+    const session = await this.session() || (this.own || this.unreviewed ? await this.newSession() : undefined);
     if (!session) {
       void vscode.window.showWarningMessage("Review: no opencode session chosen; the question waits for a listener.");
       return;
@@ -1446,7 +1471,10 @@ export class Review implements vscode.Disposable {
 
   private async newSession(): Promise<string> {
     const command = vscode.workspace.getConfiguration("review").get<string>("opencode") || "opencode";
-    const id = await opencode.create(command, `PR threads ${this.name}`, this.repo || this.backend.dir);
+    const title = this.unreviewed ? `${requestName(this.target!)} review` : `PR threads ${this.name}`;
+    // A review outlives its temporary checkout, so its session starts in the clone behind it.
+    const clone = this.unreviewed ? worktrees.leases().find((lease) => lease.path === this.repo)?.clone : undefined;
+    const id = await opencode.create(command, title, clone || this.repo || this.backend.dir);
     await this.context.globalState.update(`session:${this.backend.dir}`, id);
     log(`session: created ${id} for ${this.backend.dir}`);
     return id;

@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { Backend } from "./backend";
 import { Verdicts } from "./decorations";
 import * as gitx from "./git";
-import { folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
+import { Target, folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
 import * as worktree from "./worktree";
 import { Overview } from "./overview";
 import { Note, Review, SCHEME, ThreadTarget, log, removeCheckout, resolveHome, scriptPath } from "./review";
@@ -321,6 +321,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.unstageComment", onDraft((n) => current().setStaged(n, false))),
     vscode.commands.registerCommand("review.toggleStaged", onDraft((n) => current().setStaged(n))),
     vscode.commands.registerCommand("review.workOnPr", guard(workOnPr)),
+    vscode.commands.registerCommand("review.openPr", guard(openPr)),
+    vscode.commands.registerCommand("review.reviewWithAgent", guard(() => current().reviewWithAgent())),
     vscode.commands.registerCommand("review.fixThread", onThread(/^(other|agent):gh:/, (target) => current().fix(target))),
     vscode.commands.registerCommand("review.fixAndCommit", guard((target: ThreadTarget) => current().fix(target, true))),
     vscode.commands.registerCommand("review.replyOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, false))),
@@ -375,27 +377,44 @@ export function activate(context: vscode.ExtensionContext): void {
 
   interface OpenRequest { label: string; description: string; url: string }
 
-  // The user's open PRs, or MRs where the repository is on GitLab, in this window's repository,
-  // or one they name.
-  async function pickPr(): Promise<string | undefined> {
-    const cwd = folders()[0];
-    let mine: OpenRequest[] = [];
-    if (cwd) {
-      mine = await run("gh", ["pr", "list", "--author", "@me", "--state", "open", "--limit", "50",
-        "--json", "number,title,url,headRefName"], cwd)
-        .then((out) => (JSON.parse(out) as { number: number; title: string; url: string; headRefName: string }[])
-          .map((pr) => ({ label: `#${pr.number} ${pr.title}`, description: pr.headRefName, url: pr.url })))
-        .catch(() => run("glab", ["mr", "list", "--author", "@me", "--per-page", "50", "--output", "json"], cwd)
-          .then((out) => (JSON.parse(out) as { iid: number; title: string; web_url: string; source_branch: string }[])
-            .map((mr) => ({ label: `!${mr.iid} ${mr.title}`, description: mr.source_branch, url: mr.web_url }))))
-        .catch(() => []);
+  // The open PRs, or MRs where the repository is on GitLab, in this window's repository: all of
+  // them, or only the user's own.
+  async function openRequests(cwd: string, mine: boolean): Promise<OpenRequest[]> {
+    const author = mine ? ["--author", "@me"] : [];
+    const limit = mine ? "50" : "200";
+    const describe = (branch: string, by: string | undefined, draft: boolean) =>
+      [mine ? "" : by, branch, draft ? "draft" : ""].filter(Boolean).join("  ");
+    try {
+      const out = await run("gh", ["pr", "list", ...author, "--state", "open", "--limit", limit,
+        "--json", "number,title,url,headRefName,author,isDraft"], cwd);
+      return (JSON.parse(out) as { number: number; title: string; url: string; headRefName: string; author?: { login: string }; isDraft: boolean }[])
+        .map((pr) => ({ label: `#${pr.number} ${pr.title}`, description: describe(pr.headRefName, pr.author?.login, pr.isDraft), url: pr.url }));
+    } catch (github) {
+      // glab returns at most 100 per page.
+      const out = await run("glab", ["mr", "list", ...author, "--per-page", mine ? "50" : "100", "--output", "json"], cwd)
+        .catch((gitlab) => { throw new Error(`gh: ${(github as Error).message}\nglab: ${(gitlab as Error).message}`); });
+      return (JSON.parse(out) as { iid: number; title: string; web_url: string; source_branch: string; author?: { username: string }; draft: boolean }[])
+        .map((mr) => ({ label: `!${mr.iid} ${mr.title}`, description: describe(mr.source_branch, mr.author?.username, mr.draft), url: mr.web_url }));
     }
-    const other = { label: "$(edit) Enter a PR or MR URL...", description: "", url: "" };
-    const picked = await vscode.window.showQuickPick([...mine, other],
-      { title: "Work on the review threads of your PR or MR", matchOnDescription: true });
+  }
+
+  // One of the listed PRs or MRs, or one the user names, which may be closed or elsewhere.
+  async function pickPr(title: string, mine: boolean): Promise<string | undefined> {
+    const cwd = folders()[0];
+    let listed: OpenRequest[] = [];
+    if (cwd) {
+      listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Listing PRs and MRs" },
+        () => openRequests(cwd, mine)).then((found) => found, (error: Error) => {
+          log(`list: ${error.message}`);
+          void vscode.window.showWarningMessage(`Review: could not list the PRs or MRs. ${error.message}`);
+          return [];
+        });
+    }
+    const other = { label: "$(edit) Enter a PR or MR URL...", description: "", url: "", alwaysShow: true };
+    const picked = await vscode.window.showQuickPick([...listed, other], { title, matchOnDescription: true });
     if (!picked) return undefined;
     const text = picked.url || await vscode.window.showInputBox({
-      title: "Your PR or MR", prompt: "A URL, [host/]owner/repo#N or host/group/project!N",
+      title, prompt: "A URL, [host/]owner/repo#N or host/group/project!N",
       validateInput: (v) => prTarget(v) ? undefined : "not a PR or MR",
     });
     return text ? prTarget(text) : undefined;
@@ -411,12 +430,38 @@ export function activate(context: vscode.ExtensionContext): void {
     return mr && mr.state === "opened" && mr.user_notes_count ? mr.web_url : undefined;
   }
 
+  function reviewRoot(): string {
+    return resolveHome(vscode.workspace.getConfiguration("review").get<string>("root") || "/tmp/review");
+  }
+
+  // Named like the review skill names its directories.
+  function targetDir(target: Target): string {
+    const host = target.host === "github.com" ? "" : `${target.host.replace(/[^A-Za-z0-9.-]+/g, "_")}-`;
+    return path.join(reviewRoot(), `${host}${target.slug.replace(/\//g, "-")}-${target.number}`);
+  }
+
   function threadsDir(target: string): string | undefined {
     const parsed = parseTarget(target);
     if (!parsed || parsed.local) return undefined;
-    const root = resolveHome(vscode.workspace.getConfiguration("review").get<string>("root") || "/tmp/review");
-    const host = parsed.host === "github.com" ? "" : `${parsed.host.replace(/[^A-Za-z0-9.-]+/g, "_")}-`;
-    return path.join(root, `${host}${parsed.slug.replace(/\//g, "-")}-${parsed.number}-threads`);
+    return `${targetDir(parsed)}-threads`;
+  }
+
+  // Any PR or MR: its existing review, otherwise a folder with the diff and no comments yet.
+  async function openPr(): Promise<void> {
+    const target = await pickPr("Open a PR or MR", false);
+    const parsed = target && parseTarget(target);
+    if (!target || !parsed) return;
+    const existing = reviewDirs(reviewRoot()).map((item) => item.dir).find((dir) => {
+      const found = front(dir).target;
+      return !dir.endsWith("-threads") && !!found && !found.local && targetText(found) === targetText(parsed);
+    });
+    const dir = existing || targetDir(parsed);
+    // An agent's review stays at the commit it reviewed.
+    if (!fs.existsSync(path.join(dir, "summary.md"))) {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Fetching ${target}` },
+        () => prepare(target, dir));
+    }
+    await fromAgent(dir, folders()[0] || "", "");
   }
 
   function prepare(target: string, dir: string): Promise<string> {
@@ -476,7 +521,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // The reviewers' threads of the user's own PR, to discuss with the agent and have it fix: a
   // folder like a review's, without comments, opened on a checkout of the PR branch.
   async function workOnPr(): Promise<void> {
-    const target = await pickPr();
+    const target = await pickPr("Work on the review threads of your PR or MR", true);
     const parsed = target && parseTarget(target);
     if (!target || !parsed) return;
     const dir = threadsDir(target)!;
