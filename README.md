@@ -34,6 +34,8 @@ the PR head:
   thread with a summary and drafts a reply you post with one click;
 - on a branch with an open, reviewed PR, its review threads on your files without being asked
   (setting `review.autoOpen`), with the reviewers' avatars;
+- "Open This Branch's PR" opens the checked-out branch's PR on your checkout, without
+  picking it from the list or making a temporary checkout;
 - links to the PR open in VS Code instead of the browser;
 - the temporary checkout is removed when the window closes, or on "Clean Up", unless it has
   uncommitted changes or unpushed commits.
