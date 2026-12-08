@@ -13,7 +13,7 @@ import { quotesMarkdown, splitContext } from "./cites";
 import * as hunks from "./hunks";
 import * as terminal from "./terminal";
 import * as worktrees from "./worktree";
-import { Target, folders, headWorktree, openWindow, parseTarget } from "./launch";
+import { Target, folders, forgeName, headRef, headWorktree, openWindow, parseTarget, requestName } from "./launch";
 
 export { parseTarget };
 
@@ -360,8 +360,8 @@ export class Review implements vscode.Disposable {
       // The head is often only on the PR's ref, which a plain fetch of the base does not bring.
       const url = `https://${this.target.host}/${this.target.slug}.git`;
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Fetching PR #${this.target.number} head` },
-        () => gitx.git(dir, ["fetch", "--no-tags", url, `pull/${this.target!.number}/head`]),
+        { location: vscode.ProgressLocation.Notification, title: `Fetching ${requestName(this.target)} head` },
+        () => gitx.git(dir, ["fetch", "--no-tags", url, headRef(this.target!)]),
       );
     }
     const local = !!this.target?.local;
@@ -408,7 +408,10 @@ export class Review implements vscode.Disposable {
       if (this.cleanUpAfterPost) {
         this.cleanUpAfterPost = false;
         log(`posted; removing the checkout of ${this.name}`);
-        setTimeout(() => void this.cleanUp(false).catch((error) => log(`clean up: ${error.message}`)), 1500);
+        setTimeout(() => void this.cleanUp(false).catch((error) => {
+          log(`clean up: ${error.message}`);
+          void vscode.window.showWarningMessage(`Review: ${error.message}`);
+        }), 1500);
       }
     }
     this.posts = posts;
@@ -506,11 +509,16 @@ export class Review implements vscode.Disposable {
     await vscode.commands.executeCommand("vscode.diff", this.leftUri(filePath), this.rightUri(filePath), title, options);
   }
 
-  // GitHub links in the review's text, rewritten to open here.
+  get forge(): string {
+    return forgeName(this.target);
+  }
+
+  // GitHub or GitLab links in the review's text, rewritten to open here.
   readonly links = (text: string): string => localize(text, {
     slug: this.target?.local ? "" : this.target?.slug || "",
     number: this.target?.number || "",
     host: this.target?.host || "github.com",
+    gitlab: !!this.target?.gitlab,
     paths: this.files.map((file) => file.path),
   });
 
@@ -574,7 +582,7 @@ export class Review implements vscode.Disposable {
 
   toggleDone(target: ThreadTarget): void {
     const found = this.targetThread(target);
-    if (!found) throw new Error("this thread is not on GitHub");
+    if (!found) throw new Error(`this thread is not on ${this.forge}`);
     this.markRead(this.unreadAnswer(this.talkKeys(found)));
     this.done.set(found.comments.map((comment) => comment.url), !this.isDone(found));
   }
@@ -799,7 +807,7 @@ export class Review implements vscode.Disposable {
 
   async openDiscussion(id: string, url: string): Promise<void> {
     for (const [key, thread] of this.threads) {
-      const found = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url.endsWith(`#discussion_r${id}`) || c.url.endsWith(`r${id}`)));
+      const found = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url.endsWith(`#discussion_r${id}`) || c.url.endsWith(`#note_${id}`) || c.url.endsWith(`r${id}`)));
       if (found && !this.hidden(found) && thread.uri.toString() === this.rightUri(found.path).toString()
           && thread.range?.end.line === (found.line ?? found.original ?? 0) - 1) {
         await this.revealThread(key);
@@ -1056,12 +1064,12 @@ export class Review implements vscode.Disposable {
       const replied = !!answer;
       const notes = thread.comments.map((comment, index) => {
         const ours = index === 0 && fromDraft.size > 0;
-        const status = comment.pending ? " " + badge("PENDING ON GITHUB", "#bf8700") : ours ? " " + badge("POSTED", MARK_COLOR.addressed) : "";
+        const status = comment.pending ? " " + badge(`PENDING ON ${this.forge.toUpperCase()}`, "#bf8700") : ours ? " " + badge("POSTED", MARK_COLOR.addressed) : "";
         return new Note(
           rich((index === 0 && replied ? AGENT_REPLIED + " " : "") + status + (index === 0 ? state : "") + labelBadge(comment.body), comment.body, this.links, ours ? cited : ""),
           { name: comment.author, iconPath: this.avatar(comment.author) },
           "github",
-          comment.pending ? `pending on GitHub${ours ? from : ""}` : ours ? `posted${from}` : undefined,
+          comment.pending ? `pending on ${this.forge}${ours ? from : ""}` : ours ? `posted${from}` : undefined,
           comment.time ? new Date(comment.time) : undefined,
           comment.url,
         );
@@ -1078,7 +1086,7 @@ export class Review implements vscode.Disposable {
       want.set(draft ? draft.id : `gh:${first.url}`, {
         uri: this.rightUri(thread.path),
         range: new vscode.Range(start - 1, 0, line - 1, 0),
-        label: `${replied ? "agent replied, " : ""}${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? "Pending on GitHub" : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
+        label: `${replied ? "agent replied, " : ""}${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? `Pending on ${this.forge}` : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
           .replace(/^[a-z]/, (c) => c.toUpperCase()),
         context: draft ? `mine:${draft.id}` : `other:${key}`,
         canReply: true,
@@ -1137,7 +1145,7 @@ export class Review implements vscode.Disposable {
   async postNow(n: string): Promise<void> {
     const item = this.state?.comments?.items.find((c) => c.n === n);
     if (!item || !this.target || this.target.local) throw new Error("only a draft of a PR review can be posted");
-    if (this.posted.has(n)) throw new Error(`comment ${n} is already on GitHub`);
+    if (this.posted.has(n)) throw new Error(`comment ${n} is already on ${this.forge}`);
     const answer = await vscode.window.showWarningMessage(
       `Post comment ${n} on ${item.location} now, on its own and visible to everyone?`,
       { modal: true, detail: item.body }, "Post Now");
@@ -1152,7 +1160,7 @@ export class Review implements vscode.Disposable {
     });
     log(`posted comment ${n}: ${url}`);
     await this.sync(true);
-    void vscode.window.showInformationMessage(`Review: comment ${n} posted.`, "Open on GitHub").then((open) => {
+    void vscode.window.showInformationMessage(`Review: comment ${n} posted.`, "Open in Browser").then((open) => {
       if (open) void vscode.env.openExternal(vscode.Uri.parse(url));
     });
   }
@@ -1330,7 +1338,7 @@ export class Review implements vscode.Disposable {
     const text = !isRow(target) && isReply(target) ? target.text.trim() : "";
     const found = isRow(target) ? this.targetThread(target) : undefined;
     const about = isRow(target) ? found && `gh:${found.comments[0].url}` : this.about(threadOf(target));
-    if (!about?.startsWith("gh:")) throw new Error("only a GitHub review thread can be sent to fix");
+    if (!about?.startsWith("gh:")) throw new Error("only a review thread can be sent to fix");
     if (!this.repo) throw new Error("no checkout to fix in");
     this.chat = await this.backend.ask(text, about, commit ? "commit" : "fix", this.repo);
     await this.asked();
@@ -1340,7 +1348,7 @@ export class Review implements vscode.Disposable {
   // reply is asked for.
   async replyOnGitHub(target: ThreadTarget, resolve: boolean): Promise<void> {
     const found = this.targetThread(target);
-    if (!found?.id) throw new Error("this thread is not on GitHub");
+    if (!found?.id) throw new Error(`this thread is not on ${this.forge}`);
     const typedBox = !isRow(target) && isReply(target) ? target : undefined;
     let body = typedBox?.text.trim() || "";
     if (!typedBox) {
@@ -1358,7 +1366,7 @@ export class Review implements vscode.Disposable {
 
   async toggleResolveOnGitHub(target: ThreadTarget): Promise<void> {
     const found = this.targetThread(target);
-    if (!found?.id) throw new Error("this thread is not on GitHub");
+    if (!found?.id) throw new Error(`this thread is not on ${this.forge}`);
     await this.backend.reply(found.id, "", !found.resolved);
     await this.sync(true);
   }
@@ -1367,7 +1375,7 @@ export class Review implements vscode.Disposable {
   link(target: ThreadTarget): string {
     if (target instanceof Note && /^https:\/\//.test(target.key)) return target.key;
     const found = this.targetThread(target);
-    if (!found) throw new Error("this thread is not on GitHub");
+    if (!found) throw new Error(`this thread is not on ${this.forge}`);
     return found.comments[0].url;
   }
 
@@ -1375,7 +1383,7 @@ export class Review implements vscode.Disposable {
   async postAnswer(note: Note): Promise<void> {
     const thread = note.thread;
     const found = thread && this.ghThread(thread);
-    if (!found?.id) throw new Error("this answer is not in a GitHub thread");
+    if (!found?.id) throw new Error(`this answer is not in a ${this.forge} thread`);
     const heading = /^#{1,6}\s*Reply\s*$/im.exec(note.savedBody);
     const body = (heading ? note.savedBody.slice(heading.index + heading[0].length) : note.savedBody).trim();
     if (!body) throw new Error("the answer has no reply text");
@@ -1406,7 +1414,7 @@ export class Review implements vscode.Disposable {
     }
     if (ask) {
       const answer = await vscode.window.showWarningMessage(`Remove the temporary checkout of ${this.name}?`,
-        { modal: true, detail: `${tree}\n\nLocal changes in it are lost. A window showing it closes.` }, "Remove");
+        { modal: true, detail: `${tree}\n\nA window showing it closes. It is kept if it has uncommitted changes or unpushed commits.` }, "Remove");
       if (answer !== "Remove") return;
     }
     await removeCheckout(this.context, tree);

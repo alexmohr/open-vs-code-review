@@ -163,7 +163,7 @@ export class Overview implements vscode.Disposable {
     const groups: [string, string, typeof drafts][] = [
       ["Staged", "#8957e5", drafts.filter((item) => !review.posted.has(item.n) && item.staged)],
       ["Not staged", "#1f6feb", drafts.filter((item) => !review.posted.has(item.n) && !item.staged)],
-      ["Pending on GitHub", "#cca700", drafts.filter((item) => review.posted.get(item.n)?.pending)],
+      [`Pending on ${review.forge}`, "#cca700", drafts.filter((item) => review.posted.get(item.n)?.pending)],
       ["Posted", "#3fb950", drafts.filter((item) => review.posted.has(item.n) && !review.posted.get(item.n)!.pending)],
     ];
     for (const [title, color, items] of groups) {

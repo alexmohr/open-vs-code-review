@@ -4,13 +4,34 @@ import * as vscode from "vscode";
 import * as gitx from "./git";
 import * as worktree from "./worktree";
 
-export interface Target { slug: string; host: string; number: string; local: boolean }
+export interface Target { slug: string; host: string; number: string; local: boolean; gitlab: boolean }
 
 export function parseTarget(target: string): Target | undefined {
-  if (target.startsWith("local:")) return { slug: "", host: "", number: "", local: true };
+  if (target.startsWith("local:")) return { slug: "", host: "", number: "", local: true, gitlab: false };
+  const mr = /^([^/\s]+\.[^/\s]+)\/((?:[^/\s#!]+\/)+[^/\s#!]+)!(\d+)$/.exec(target);
+  if (mr) return { host: mr[1], slug: mr[2], number: mr[3], local: false, gitlab: true };
   const match = /^(?:([^/\s]+)\/)?([^/\s]+\/[^/#\s]+)#(\d+)$/.exec(target);
   if (!match) return undefined;
-  return { host: match[1] || "github.com", slug: match[2], number: match[3], local: false };
+  return { host: match[1] || "github.com", slug: match[2], number: match[3], local: false, gitlab: false };
+}
+
+// The target as the review files and review_app.py --pr write it.
+export function targetText(target: Target): string {
+  if (target.gitlab) return `${target.host}/${target.slug}!${target.number}`;
+  return `${target.host === "github.com" ? "" : `${target.host}/`}${target.slug}#${target.number}`;
+}
+
+export function forgeName(target?: Target): string {
+  return target?.gitlab ? "GitLab" : "GitHub";
+}
+
+export function requestName(target: Target): string {
+  return target.gitlab ? `MR !${target.number}` : `PR #${target.number}`;
+}
+
+// The server's ref for the head, which also holds commits of a fork.
+export function headRef(target: Target): string {
+  return target.gitlab ? `merge-requests/${target.number}/head` : `pull/${target.number}/head`;
 }
 
 // The target and head from the review's front matter, read before any server runs.
@@ -64,10 +85,10 @@ export async function headWorktree(context: vscode.ExtensionContext, dir: string
   if (!clone) return undefined;
   const repo = path.basename((await gitx.git(clone, ["rev-parse", "--show-toplevel"])).trim());
   const tree = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Checking out PR #${target.number} at ${commit.slice(0, 7)}` },
+    { location: vscode.ProgressLocation.Notification, title: `Checking out ${requestName(target)} at ${commit.slice(0, 7)}` },
     () => worktree.create({
-      clone, commit, root: root(), name: `${repo}-pr${target.number}`,
-      fetchUrl: `https://${target.host}/${target.slug}.git`, ref: `pull/${target.number}/head`,
+      clone, commit, root: root(), name: `${repo}-${target.gitlab ? "mr" : "pr"}${target.number}`,
+      fetchUrl: `https://${target.host}/${target.slug}.git`, ref: headRef(target),
     }),
   );
   await context.globalState.update(`folderReview:${tree}`, dir);

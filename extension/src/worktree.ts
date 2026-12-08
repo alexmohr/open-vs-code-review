@@ -5,9 +5,10 @@ import * as path from "path";
 import * as gitx from "./git";
 
 // A temporary worktree is leased to the window that shows it: ~/.cache/review/worktrees/<name>/
-// holds the extension host's pid, the worktree and its clone. A detached reaper removes the
+// holds the extension host's pid, the worktree, its clone and the PR head it was put on. A detached reaper removes the
 // worktree once no extension host has held the lease for a minute, so a window reload, which
-// starts a new extension host that claims the lease again, keeps it.
+// starts a new extension host that claims the lease again, keeps it. A worktree with uncommitted
+// changes or unpushed commits is never removed; it keeps its lease, so it can be cleaned up later.
 const LEASES = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "review", "worktrees");
 
 const REAPER = `
@@ -17,7 +18,14 @@ while [ -f "$lease/pid" ]; do
   if kill -0 "$(cat "$lease/pid")" 2>/dev/null; then misses=0; else misses=$((misses + 1)); fi
   if [ "$misses" -ge 12 ]; then
     clone="$(cat "$lease/clone")"; tree="$(cat "$lease/path")"
-    git -C "$clone" worktree remove --force "$tree" 2>/dev/null
+    if [ -d "$tree" ]; then
+      changes="$(git -C "$tree" status --porcelain --untracked-files=normal --ignore-submodules=none)" || exit 0
+      [ -z "$changes" ] || exit 0
+      head="$(cat "$lease/head" 2>/dev/null)"
+      unpushed="$(git -C "$tree" rev-list -n 1 HEAD --not --branches --remotes --tags $head)" || exit 0
+      [ -z "$unpushed" ] || exit 0
+      git -C "$clone" worktree remove --force "$tree" 2>/dev/null || exit 0
+    fi
     git -C "$clone" worktree prune 2>/dev/null
     rm -rf "$lease"
     exit 0
@@ -71,6 +79,13 @@ export function claim(tree: string): boolean {
   return true;
 }
 
+// The worktree is detached, so removing or moving it would orphan a commit that is neither part of
+// the PR head nor on any ref.
+async function unpushed(tree: string, head: string): Promise<boolean> {
+  const args = ["rev-list", "-n", "1", "HEAD", "--not", "--branches", "--remotes", "--tags"];
+  return !!(await gitx.git(tree, head ? [...args, head] : args)).trim();
+}
+
 export interface Head { clone: string; commit: string; fetchUrl: string; ref: string; name: string; root: string }
 
 export async function create(head: Head): Promise<string> {
@@ -88,12 +103,17 @@ export async function create(head: Head): Promise<string> {
     if ((await gitx.git(tree, ["status", "--porcelain"])).trim()) {
       throw new Error(`${tree} has local changes; it was not moved to the new head`);
     }
+    const old = leaseOf(tree);
+    if (await unpushed(tree, old ? read(path.join(old, "head")) : "")) {
+      throw new Error(`${tree} has unpushed commits; it was not moved to the new head`);
+    }
     await gitx.git(tree, ["checkout", "--detach", head.commit]);
   }
   const lease = leaseOf(tree) || path.join(LEASES, head.name);
   fs.mkdirSync(lease, { recursive: true });
   fs.writeFileSync(path.join(lease, "path"), tree);
   fs.writeFileSync(path.join(lease, "clone"), top);
+  fs.writeFileSync(path.join(lease, "head"), head.commit);
   claim(tree);
   return tree;
 }
@@ -112,13 +132,19 @@ export function leases(): Lease[] {
   }
 }
 
-// Drop the lease first, so its reaper stops, then the worktree with whatever it holds.
 export async function remove(tree: string): Promise<void> {
   const lease = leaseOf(tree);
-  const clone = lease ? read(path.join(lease, "clone")) : "";
+  let owner = lease ? read(path.join(lease, "clone")) : "";
+  if (fs.existsSync(tree)) {
+    // Explicit flags, so that no git config can hide a change from this check.
+    const changes = await gitx.git(tree, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]);
+    if (changes.trim()) throw new Error(`${tree} has uncommitted changes; it was not removed`);
+    if (await unpushed(tree, lease ? read(path.join(lease, "head")) : "")) {
+      throw new Error(`${tree} has unpushed commits; it was not removed`);
+    }
+    owner = owner || path.dirname((await gitx.git(tree, ["rev-parse", "--git-common-dir"])).trim());
+    await gitx.git(owner, ["worktree", "remove", "--force", tree]);
+    await gitx.git(owner, ["worktree", "prune"]).catch(() => undefined);
+  }
   if (lease) fs.rmSync(lease, { recursive: true, force: true });
-  if (!fs.existsSync(tree)) return;
-  const owner = clone || path.dirname((await gitx.git(tree, ["rev-parse", "--git-common-dir"])).trim());
-  await gitx.git(owner, ["worktree", "remove", "--force", tree]);
-  await gitx.git(owner, ["worktree", "prune"]).catch(() => undefined);
 }

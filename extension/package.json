@@ -1,7 +1,7 @@
 {
   "name": "open-vs-code-review",
   "displayName": "Open VS Code Review",
-  "description": "Read, refine and post an AI agent's code review of a GitHub PR in VS Code, and ask the agent session that wrote it.",
+  "description": "Read, refine and post an AI agent's code review of a GitHub PR or GitLab MR in VS Code, and ask the agent session that wrote it.",
   "version": "0.1.0",
   "publisher": "alexmohr",
   "license": "MIT",
@@ -72,12 +72,12 @@
         "review.autoOpen": {
           "type": "boolean",
           "default": true,
-          "description": "When the checked-out branch has an open PR with reviews, show its review threads on the files without being asked."
+          "description": "When the checked-out branch has an open PR with reviews or MR with comments, show its review threads on the files without being asked."
         },
         "review.agentThread": {
           "type": "boolean",
           "default": true,
-          "description": "Show questions to the agent and its answers in their own \"Agent\" thread below a GitHub thread, instead of inside it."
+          "description": "Show questions to the agent and its answers in their own \"Agent\" thread below a review thread, instead of inside it."
         },
         "review.hunkView": {
           "type": "string",
@@ -398,7 +398,7 @@
       },
       {
         "command": "review.workOnPr",
-        "title": "Work on My PR's Review Threads...",
+        "title": "Work on My PR's or MR's Review Threads...",
         "category": "Review",
         "icon": "$(git-pull-request)"
       },
@@ -416,12 +416,12 @@
       },
       {
         "command": "review.replyOnGitHub",
-        "title": "Reply on GitHub (Ctrl+Alt+C)",
+        "title": "Reply to Thread (Ctrl+Alt+C)",
         "category": "Review"
       },
       {
         "command": "review.replyOnGitHub.mac",
-        "title": "Reply on GitHub (\u2303\u2325C)",
+        "title": "Reply to Thread (\u2303\u2325C)",
         "category": "Review"
       },
       {
@@ -436,13 +436,13 @@
       },
       {
         "command": "review.postAnswer",
-        "title": "Post Reply on GitHub... (Ctrl+Alt+Shift+P)",
+        "title": "Post Reply... (Ctrl+Alt+Shift+P)",
         "category": "Review",
         "icon": "$(reply)"
       },
       {
         "command": "review.postAnswer.mac",
-        "title": "Post Reply on GitHub... (\u2303\u2325\u21e7P)",
+        "title": "Post Reply... (\u2303\u2325\u21e7P)",
         "category": "Review",
         "icon": "$(reply)"
       },
@@ -454,7 +454,7 @@
       },
       {
         "command": "review.resolveOnGitHub",
-        "title": "Resolve or Unresolve on GitHub (Ctrl+Alt+Shift+R)",
+        "title": "Resolve or Unresolve Thread (Ctrl+Alt+Shift+R)",
         "category": "Review",
         "icon": "$(pass)"
       },
@@ -466,7 +466,7 @@
       },
       {
         "command": "review.resolveOnGitHub.mac",
-        "title": "Resolve or Unresolve on GitHub (\u2303\u2325\u21e7R)",
+        "title": "Resolve or Unresolve Thread (\u2303\u2325\u21e7R)",
         "category": "Review",
         "icon": "$(pass)"
       },
@@ -484,9 +484,9 @@
       },
       {
         "command": "review.openOnGitHub",
-        "title": "Open on GitHub",
+        "title": "Open in Browser",
         "category": "Review",
-        "icon": "$(github)"
+        "icon": "$(link-external)"
       },
       {
         "command": "review.fixAndCommit",

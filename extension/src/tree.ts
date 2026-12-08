@@ -114,7 +114,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     switch (node.kind) {
       case "overview": {
         const item = new vscode.TreeItem(review.state?.pr?.title || review.name);
-        item.description = review.state?.pr?.url ? `#${review.target?.number}` : review.state?.comments?.target;
+        item.description = review.state?.pr?.url ? `${review.target?.gitlab ? "!" : "#"}${review.target?.number}` : review.state?.comments?.target;
         item.iconPath = new vscode.ThemeIcon("preview");
         item.command = { command: "review.overview", title: "Overview" };
         item.tooltip = "Overview, summary, conversation and the agent's answers";
@@ -139,7 +139,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           files: ["Changed files", review.files.length],
           staged: ["Staged", this.comments("staged").length],
           unposted: ["Not staged", this.comments("unposted").length],
-          pending: ["Pending on GitHub", this.comments("pending").length],
+          pending: [`Pending on ${review.forge}`, this.comments("pending").length],
           posted: ["Posted", this.comments("posted").length],
           threads: ["Your threads", review.threadDrafts().length + review.githubThreads(true).length],
           others: ["Other threads", review.githubThreads(false).length],
@@ -187,7 +187,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         if (total || (review.github.enabled && seen)) {
           item.checkboxState = (total ? unseen === 0 : viewed)
             ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
-          item.tooltip = `${total - unseen} of ${total} hunks seen. Check to mark all seen${review.github.enabled ? " and the file viewed on GitHub" : ""}.`;
+          item.tooltip = `${total - unseen} of ${total} hunks seen. Check to mark all seen${review.github.enabled ? ` and the file viewed${review.target?.gitlab ? "" : " on GitHub"}` : ""}.`;
         }
         if (total && unseen && unseen < total) {
           item.iconPath = new vscode.ThemeIcon("pie-chart", new vscode.ThemeColor("charts.orange"));
