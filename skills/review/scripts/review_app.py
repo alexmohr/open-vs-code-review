@@ -30,7 +30,8 @@ listen again.
 
 It shows summary.md and the title and description from pr.json, read-only, and the whole pr.diff,
 where lines can be asked about or get a new comment.
-In comments.md it edits or deletes a comment's text and keeps the generated blocks and cite lines.
+In comments.md it edits or deletes a comment's text and keeps the generated blocks and cite lines;
+an edit stages the comment.
 A new comment from the diff becomes a new section with its generated block, built from the diff
 alone, so the server stays offline.
 In threads.md it records per thread whether to resolve it and an optional reply draft:
@@ -259,8 +260,8 @@ def save_comments(src, change, diff=None):
         if handle in edits or handle in stages:
             cut = br.comment_cut(section)
             body = section[cut:].strip()
-            # The user's own edit of a staged comment keeps it staged.
-            staged = stages.get(handle, br.is_staged(section[:cut], body))
+            # Editing a comment means the user read it, so their edit stages it.
+            staged = stages.get(handle, handle in edits or br.is_staged(section[:cut], body))
             if handle in edits:
                 body = edits[handle]
                 section = section[:cut].rstrip("\n") + "\n\n" + body + "\n\n"

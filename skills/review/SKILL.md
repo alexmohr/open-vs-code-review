@@ -237,8 +237,8 @@ A comment must anchor to a line inside a diff hunk.
 Only a staged comment is posted. Staging means the user read it, perhaps edited it, and wants it
 posted: they stage in VS Code, which writes `<!-- staged: <hash> -->` below the heading. The hash
 is of the text, so rewriting a staged comment unstages it; say so when you change one. Never
-write that line yourself, and never stage on your own. A comment the user adds on the diff in
-VS Code is staged right away. When the user asks you to stage or unstage:
+write that line yourself, and never stage on your own. A comment the user adds on the diff or
+edits in VS Code is staged right away. When the user asks you to stage or unstage:
 
 ```bash
 python3 -I ~/.agents/skills/review/scripts/build_review.py --stage 1,3 "$D/comments.md"
