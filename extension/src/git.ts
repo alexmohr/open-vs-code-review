@@ -1,9 +1,9 @@
 import * as cp from "child_process";
 import { DiffFile } from "./backend";
 
-export function git(repo: string, args: string[], input?: string): Promise<string> {
+export function git(repo: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = cp.execFile("git", ["-C", repo, ...args], { maxBuffer: 64 << 20 }, (error, stdout, stderr) => {
+    const child = cp.execFile("git", ["-C", repo, ...args], { maxBuffer: 64 << 20, env: { ...process.env, ...env } }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || error.message));
       else resolve(stdout);
     });
@@ -40,6 +40,15 @@ export async function hasCommit(repo: string, sha: string): Promise<boolean> {
 
 export async function head(repo: string): Promise<string> {
   return (await git(repo, ["rev-parse", "HEAD"])).trim();
+}
+
+export async function isAncestor(repo: string, older: string, newer: string): Promise<boolean> {
+  try {
+    await git(repo, ["merge-base", "--is-ancestor", older, newer]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function show(repo: string, rev: string, path: string): Promise<string | undefined> {
