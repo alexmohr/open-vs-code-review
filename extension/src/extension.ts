@@ -37,6 +37,8 @@ function reviewDirs(root: string): { dir: string; title: string; time: number }[
   }).sort((a, b) => b.time - a.time);
 }
 
+const ASK_WITHIN_MS = 2000;
+
 export function activate(context: vscode.ExtensionContext): void {
   const tree = new Tree();
   // Checkboxes stay independent: a file's box is "viewed on GitHub", its hunks' boxes "seen", and
@@ -212,6 +214,14 @@ export function activate(context: vscode.ExtensionContext): void {
     if (show) await next.openAll();
   }
 
+  // A keybinding gets neither the thread nor the typed text. VS Code passes both only to the box's
+  // first button, so the shortcut presses that one and its command asks the agent instead.
+  let askUntil = 0;
+  const askInstead = () => {
+    const asked = Date.now() < askUntil;
+    askUntil = 0;
+    return asked;
+  };
   context.subscriptions.push(
     vscode.commands.registerCommand("review.open", guard(async (dir?: string) => {
       if (!dir) {
@@ -332,10 +342,22 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.env.openExternal(vscode.Uri.parse(url));
       }
     })),
-    vscode.commands.registerCommand("review.addComment", guard((reply: vscode.CommentReply) => current().addComment(reply))),
-    vscode.commands.registerCommand("review.ask", guard((reply: vscode.CommentReply) => current().ask(reply))),
-    vscode.commands.registerCommand("review.askMore", guard((reply: vscode.CommentReply) => current().ask(reply))),
-    vscode.commands.registerCommand("review.saveReply", guard((reply: vscode.CommentReply) => current().saveReply(reply))),
+    vscode.commands.registerCommand("review.addComment", guard((reply: vscode.CommentReply) =>
+      askInstead() ? current().ask(reply) : current().addComment(reply))),
+    vscode.commands.registerCommand("review.ask", guard((reply: vscode.CommentReply) => {
+      askInstead();
+      return current().ask(reply);
+    })),
+    vscode.commands.registerCommand("review.askMore", guard((reply: vscode.CommentReply) => {
+      askInstead();
+      return current().ask(reply);
+    })),
+    vscode.commands.registerCommand("review.askFromKeyboard", () => {
+      askUntil = Date.now() + ASK_WITHIN_MS;
+      return vscode.commands.executeCommand("editor.action.submitComment");
+    }),
+    vscode.commands.registerCommand("review.saveReply", guard((reply: vscode.CommentReply) =>
+      askInstead() ? current().ask(reply) : current().saveReply(reply))),
     vscode.commands.registerCommand("review.toggleResolve", onThread(/^mine/, (thread) => current().toggleResolve(thread))),
     vscode.commands.registerCommand("review.editComment", onNote(/^(draft|staged)$/, (note) => current().edit(note, true))),
     vscode.commands.registerCommand("review.cancelEdit", guard((note?: Note) => {

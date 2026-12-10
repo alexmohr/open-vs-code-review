@@ -196,6 +196,14 @@
       },
       {
         "command": "review.askMore",
+        "title": "Ask Agent (Ctrl+Shift+Enter)"
+      },
+      {
+        "command": "review.askMore.mac",
+        "title": "Ask Agent (\u21e7\u2318\u21a9)"
+      },
+      {
+        "command": "review.askFromKeyboard",
         "title": "Ask Agent"
       },
       {
@@ -643,7 +651,12 @@
         {
           "command": "review.askMore",
           "group": "inline@2",
-          "when": "commentController == review && (!commentThread || commentThread =~ /^(new|mine)/)"
+          "when": "commentController == review && (!commentThread || commentThread =~ /^(new|mine)/) && !isMac"
+        },
+        {
+          "command": "review.askMore.mac",
+          "group": "inline@2",
+          "when": "commentController == review && (!commentThread || commentThread =~ /^(new|mine)/) && isMac"
         },
         {
           "command": "review.fixThread",
@@ -992,6 +1005,14 @@
         },
         {
           "command": "review.askMore",
+          "when": "false"
+        },
+        {
+          "command": "review.askMore.mac",
+          "when": "false"
+        },
+        {
+          "command": "review.askFromKeyboard",
           "when": "false"
         },
         {
@@ -1525,6 +1546,12 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "review.askFromKeyboard",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "commentController == review && commentEditorFocused && !review.editing"
+      },
       {
         "command": "review.goToSource",
         "key": "f4",
