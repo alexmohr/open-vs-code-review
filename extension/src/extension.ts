@@ -6,6 +6,7 @@ import { Backend } from "./backend";
 import { Verdicts } from "./decorations";
 import { follow } from "./follow";
 import * as gitx from "./git";
+import { Span } from "./hunks";
 import { Target, folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
 import * as worktree from "./worktree";
 import { Overview } from "./overview";
@@ -39,6 +40,19 @@ function reviewDirs(root: string): { dir: string; title: string; time: number }[
 
 const ASK_WITHIN_MS = 2000;
 
+// From this many lines on, a hunk repeats its buttons below its last line.
+const LONG_HUNK = 15;
+
+// The hunk at the middle of what an editor shows, else the one in view nearest to it.
+function hunkInView(spans: Span[], ranges: readonly vscode.Range[]): Span | undefined {
+  if (!ranges.length) return undefined;
+  const middle = (ranges[0].start.line + ranges[ranges.length - 1].end.line) / 2 + 1;
+  const distance = (span: Span) => Math.max(span.start - middle, middle - span.end, 0);
+  return spans
+    .filter((span) => ranges.some((range) => span.start <= range.end.line + 1 && span.end >= range.start.line + 1))
+    .sort((a, b) => distance(a) - distance(b))[0];
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const tree = new Tree();
   // Checkboxes stay independent: a file's box is "viewed on GitHub", its hunks' boxes "seen", and
@@ -67,7 +81,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   view.onDidChangeCheckboxState((event) => tree.check(event).catch(report));
 
-  // Above each hunk of the review's diffs: whether it is seen, and buttons to mark it.
+  // Above each hunk of the review's diffs, and below a long one: whether it is seen, and buttons to
+  // mark it.
   const lenses = new vscode.EventEmitter<void>();
   context.subscriptions.push(lenses, vscode.languages.registerCodeLensProvider([{ scheme: "file" }, { scheme: SCHEME }], {
     onDidChangeCodeLenses: lenses.event,
@@ -76,20 +91,67 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!review || !shown) return [];
       const left = review.unseen(shown.kind) > 0;
       return shown.spans.flatMap((span) => {
-        const range = new vscode.Range(span.start - 1, 0, span.start - 1, 0);
         const size = `+${span.added} -${span.removed}`;
-        if (review!.seen.has(span.key)) {
-          const lens = [new vscode.CodeLens(range, { title: `$(check) seen (${size})`, command: "review.markHunk", arguments: [span.key, false], tooltip: "Mark this hunk unseen" })];
-          if (left) lens.push(new vscode.CodeLens(range, { title: "$(arrow-down) next unseen", command: "review.nextUnseenHunk", arguments: [shown.kind, span.key] }));
-          return lens;
-        }
-        return [
-          new vscode.CodeLens(range, { title: `$(eye) mark seen (${size})`, command: "review.markHunk", arguments: [span.key, true] }),
-          new vscode.CodeLens(range, { title: "$(arrow-down) seen, next unseen", command: "review.markHunkAndNext", arguments: [span.key, shown.kind] }),
-        ];
+        const buttons: vscode.Command[] = review!.seen.has(span.key)
+          ? [
+            { title: `$(check) seen (${size})`, command: "review.markHunk", arguments: [span.key, false], tooltip: "Mark this hunk unseen" },
+            ...(left ? [{ title: "$(arrow-down) next unseen", command: "review.nextUnseenHunk", arguments: [shown.kind, span.key] }] : []),
+          ]
+          : [
+            { title: `$(eye) mark seen (${size})`, command: "review.markHunk", arguments: [span.key, true] },
+            { title: "$(arrow-down) seen, next unseen", command: "review.markHunkAndNext", arguments: [span.key, shown.kind] },
+          ];
+        const lines = [span.start - 1];
+        // A lens sits above its line, so the bottom one goes on the line after the hunk.
+        if (span.end - span.start + 1 >= LONG_HUNK) lines.push(Math.min(span.end, document.lineCount - 1));
+        return lines.flatMap((line) => buttons.map((button) => new vscode.CodeLens(new vscode.Range(line, 0, line, 0), button)));
       });
     },
   }));
+
+  // A lens scrolls away with its line and moving it would shift the text, so the status bar keeps
+  // the buttons of the hunk in view.
+  const hunkMark = vscode.window.createStatusBarItem("review.hunkMark", vscode.StatusBarAlignment.Left, 48);
+  hunkMark.name = "Review: Mark Hunk";
+  const hunkNext = vscode.window.createStatusBarItem("review.hunkNext", vscode.StatusBarAlignment.Left, 47);
+  hunkNext.name = "Review: Next Unseen Hunk";
+  let hunkTimer: NodeJS.Timeout | undefined;
+  function updateHunkSoon(): void {
+    clearTimeout(hunkTimer);
+    hunkTimer = setTimeout(updateHunk, 100);
+  }
+  function updateHunk(): void {
+    const editor = vscode.window.activeTextEditor;
+    const shown = editor && review?.spansFor(editor.document.uri);
+    const span = shown && hunkInView(shown.spans, editor.visibleRanges);
+    if (!review || !shown || !span) {
+      hunkMark.hide();
+      hunkNext.hide();
+      return;
+    }
+    const seen = review.seen.has(span.key);
+    const where = span.end > span.start ? `lines ${span.start}-${span.end}` : `line ${span.start}`;
+    hunkMark.text = `${seen ? "$(check) seen" : "$(eye) mark seen"} (+${span.added} -${span.removed})`;
+    hunkMark.tooltip = `Mark the hunk in view (${where}) ${seen ? "unseen" : "seen"}`;
+    hunkMark.command = { title: "Mark Hunk", command: "review.markHunk", arguments: [span.key, !seen] };
+    hunkMark.show();
+    if (seen && !review.unseen(shown.kind)) {
+      hunkNext.hide();
+      return;
+    }
+    hunkNext.text = seen ? "$(arrow-down) next unseen" : "$(arrow-down) seen, next unseen";
+    hunkNext.tooltip = seen ? "Go to the next unseen hunk" : `Mark the hunk in view (${where}) seen and go to the next unseen one`;
+    hunkNext.command = seen
+      ? { title: "Next Unseen Hunk", command: "review.nextUnseenHunk", arguments: [shown.kind, span.key] }
+      : { title: "Seen, Next Unseen", command: "review.markHunkAndNext", arguments: [span.key, shown.kind] };
+    hunkNext.show();
+  }
+  context.subscriptions.push(hunkMark, hunkNext, { dispose: () => clearTimeout(hunkTimer) },
+    vscode.window.onDidChangeActiveTextEditor(updateHunkSoon),
+    vscode.window.onDidChangeTextEditorVisibleRanges((event) => {
+      if (event.textEditor === vscode.window.activeTextEditor) updateHunkSoon();
+    }),
+    lenses.event(updateHunkSoon));
 
   function markFile(filePath: string, seen: boolean): void {
     const r = current();
@@ -168,6 +230,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   function updateStatus(): void {
+    updateHunkSoon();
     if (!review) {
       status.hide();
       agent.hide();
