@@ -295,7 +295,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const item = new vscode.TreeItem(unseen ? (unseen === total ? "Start reviewing" : "Continue reviewing") : "Every hunk seen");
         item.id = "continue";
         item.description = unseen ? `${unseen} of ${total} hunks unseen` : `${total} hunks`;
-        item.tooltip = "Open the next hunk you have not marked seen (Ctrl+Alt+N); mark one with Ctrl+Alt+Enter or the buttons above it";
+        item.tooltip = "Open the next hunk you have not marked seen (F7 or Ctrl+Alt+N); mark one with Ctrl+Alt+Enter or the buttons above it";
         item.iconPath = new vscode.ThemeIcon(unseen ? "debug-continue" : "pass-filled",
           new vscode.ThemeColor(unseen ? "charts.orange" : "charts.green"));
         item.command = { command: "review.continueReview", title: "Continue Reviewing" };

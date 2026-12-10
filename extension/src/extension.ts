@@ -378,8 +378,14 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.window.showTextDocument(moved?.uri ?? editor.document.uri, { selection, preview: false });
     })),
     vscode.commands.registerCommand("review.openHunk", guard((key: string) => current().openHunkByKey(key))),
-    vscode.commands.registerCommand("review.nextUnseenHunk", guard((kind?: "pr" | "delta", key?: string) =>
-      (typeof key === "string" ? current().nextUnseen(kind, false, key) : current().nextUnseen()))),
+    vscode.commands.registerCommand("review.nextUnseenHunk", guard((kind?: "pr" | "delta", key?: string) => {
+      if (typeof key === "string") return current().nextUnseen(kind, false, key);
+      // On the left of a diff the cursor still says which hunk to go on from.
+      const editor = vscode.window.activeTextEditor;
+      const left = editor && !review?.spansFor(editor.document.uri)
+        ? review?.placeAt(editor.document.uri, editor.selection.active.line + 1)?.hunk : undefined;
+      return left ? current().nextUnseen("pr", false, left.key) : current().nextUnseen();
+    })),
     vscode.commands.registerCommand("review.continueReview", guard(() => current().nextUnseen("pr"))),
     vscode.commands.registerCommand("review.nextUnseenSince", guard(() => current().nextUnseen("delta"))),
     vscode.commands.registerCommand("review.markFileSeen", onOne((node: { path: string }) => markFile(node.path, true))),

@@ -1641,6 +1641,11 @@
         "when": "review.open"
       },
       {
+        "command": "review.nextUnseenHunk",
+        "key": "f7",
+        "when": "review.open && !commentEditorFocused"
+      },
+      {
         "command": "review.toggleStaged",
         "key": "ctrl+alt+s",
         "when": "review.open && editorTextFocus && !commentEditorFocused"
