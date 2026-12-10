@@ -4,6 +4,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { Backend } from "./backend";
 import { Verdicts } from "./decorations";
+import { follow } from "./follow";
 import * as gitx from "./git";
 import { Target, folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
 import * as worktree from "./worktree";
@@ -41,6 +42,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // Checkboxes stay independent: a file's box is "viewed on GitHub", its hunks' boxes "seen", and
   // the review links the two itself.
   const view = vscode.window.createTreeView("review.tree", { treeDataProvider: tree, showCollapseAll: true, canSelectMany: true, manageCheckboxStateManually: true });
+  const follower = follow(view, tree, () => review);
   const overview = new Overview(() => review);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "review.overview";
@@ -50,7 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
   agent.tooltip = "Open the review's opencode session in a terminal";
   context.subscriptions.push(agent);
   const contents = new vscode.EventEmitter<vscode.Uri>();
-  context.subscriptions.push(view, overview, status, contents, { dispose: () => review?.dispose() });
+  context.subscriptions.push(view, follower, overview, status, contents, { dispose: () => review?.dispose() });
 
   context.subscriptions.push(vscode.window.registerFileDecorationProvider(new Verdicts()));
   context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, {
@@ -191,6 +193,7 @@ export function activate(context: vscode.ExtensionContext): void {
     next.onDidChange(() => {
       lenses.fire();
       tree.refresh();
+      follower.schedule();
       updateStatus();
       void overview.update();
       // Diff sides are rebuilt from pr.diff, so a new diff or head refreshes open editors.
