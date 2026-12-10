@@ -383,10 +383,22 @@
         "category": "Review"
       },
       {
+        "command": "review.moveToHead",
+        "title": "Move Review to the PRs New Head",
+        "category": "Review",
+        "icon": "$(repo-pull)"
+      },
+      {
         "command": "review.dismissQuestion",
         "title": "Dismiss Question",
         "category": "Review",
         "icon": "$(close)"
+      },
+      {
+        "command": "review.revertFile",
+        "title": "Revert File...",
+        "category": "Review",
+        "icon": "$(discard)"
       },
       {
         "command": "review.markHunk",
@@ -890,12 +902,20 @@
           "when": "false"
         },
         {
+          "command": "review.postNow",
+          "when": "false"
+        },
+        {
+          "command": "review.revertFile",
+          "when": "false"
+        },
+        {
           "command": "review.dismissQuestion",
           "when": "false"
         },
         {
-          "command": "review.postNow",
-          "when": "false"
+          "command": "review.moveToHead",
+          "when": "review.open && review.canPost"
         },
         {
           "command": "review.markHunk",
@@ -1078,6 +1098,16 @@
           "group": "inline"
         },
         {
+          "command": "review.moveToHead",
+          "when": "view == review.tree && viewItem == since",
+          "group": "inline"
+        },
+        {
+          "command": "review.moveToHead",
+          "when": "view == review.tree && viewItem == since",
+          "group": "1_move@1"
+        },
+        {
           "command": "review.markFileSeen",
           "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
           "group": "inline"
@@ -1091,6 +1121,11 @@
           "command": "review.markFileUnseen",
           "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed)$/",
           "group": "hunks@2"
+        },
+        {
+          "command": "review.revertFile",
+          "when": "view == review.tree && viewItem =~ /^(file|changedSinceViewed|localFile)$/",
+          "group": "revert@1"
         },
         {
           "command": "review.stageComment",

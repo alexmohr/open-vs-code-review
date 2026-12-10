@@ -274,6 +274,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.sinceReview", guard(() => current().openSinceReview())),
     vscode.commands.registerCommand("review.localChanges", guard((file?: string) =>
       current().openLocal(typeof file === "string" ? file : undefined))),
+    vscode.commands.registerCommand("review.moveToHead", guard(moveToHead)),
+    vscode.commands.registerCommand("review.revertFile", onOne((node: { kind: string; path: string }) =>
+      current().revertFile(node.path, node.kind === "localfile"))),
     vscode.commands.registerCommand("review.openTerminal", guard(() => current().attachTerminal(true))),
     vscode.commands.registerCommand("review.chooseSession", guard(() => current().session(true))),
     vscode.commands.registerCommand("review.useSuggestion", onThread(/^mine/, (thread) => current().useSuggestion(thread))),
@@ -512,6 +515,35 @@ export function activate(context: vscode.ExtensionContext): void {
     const dir = requestDir(parsed);
     await fetchRequest(target, dir);
     await fromAgent(dir, folders()[0] || "", "");
+  }
+
+  // The review as it is, on what the PR's branch is now: no agent reads the code again.
+  async function moveToHead(): Promise<void> {
+    const r = current();
+    const { dir } = r.backend;
+    await r.sync(true);
+    const to = r.prHead();
+    if (!r.target || r.target.local) throw new Error("a local review has no PR head to move to");
+    if (!to) throw new Error(`the head on ${r.forge} is not known${r.github.error ? `: ${r.github.error}` : ""}`);
+    if (to === r.commit) {
+      void vscode.window.showInformationMessage("Review: it is already on the PRs head.");
+      return;
+    }
+    const { again } = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Moving the review to ${to.slice(0, 7)}` },
+      async () => {
+        await r.ensure(r.commit, to);
+        return JSON.parse(await run("python3", ["-I", scriptPath(), "--move", dir, r.repo])) as { again: string[] };
+      });
+    // The user's own checkouts are never switched, only the review's.
+    if (worktree.isTemporary(r.repo)) await r.worktree().catch(report);
+    await open(dir, false);
+    if (again.length) {
+      void vscode.window.showWarningMessage(
+        `Review: moved to ${to.slice(0, 7)}. The code under draft ${again.join(", ")} changed or left the diff; read ${again.length === 1 ? "it" : "them"} again before posting.`);
+    } else {
+      void vscode.window.showInformationMessage(`Review: moved to ${to.slice(0, 7)}.`);
+    }
   }
 
   function prepare(target: string, dir: string): Promise<string> {

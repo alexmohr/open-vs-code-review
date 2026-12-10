@@ -333,6 +333,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const signs = (file?.hunks || []).flatMap((hunk) => hunk.rows.map(([sign]) => sign));
         const item = new vscode.TreeItem(path.basename(node.path));
         item.id = `local:${node.path}`;
+        item.contextValue = "localFile";
         item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
         item.description = `${LETTER[file?.status || ""] || "M"}  +${signs.filter((s) => s === "+").length} -${signs.filter((s) => s === "-").length}`;
         item.tooltip = node.path;
