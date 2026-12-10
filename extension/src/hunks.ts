@@ -75,6 +75,10 @@ export function parseUnified(text: string): DiffFile[] {
       file.status = "added";
     } else if (file && line === "+++ /dev/null") {
       file.status = "deleted";
+    } else if (file && line.startsWith("rename from ")) {
+      file.status = "renamed";
+    } else if (file && line.startsWith("Binary files ")) {
+      file.status = "binary";
     }
   }
   return files;
