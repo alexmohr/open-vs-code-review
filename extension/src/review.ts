@@ -101,6 +101,8 @@ const MARK_COLOR: Record<Mark, string> = {
 // Git knows it in every repository; every path is missing from it.
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const READ_AFTER_MS = 3000;
+// VS Code sends thread changes 100 ms late.
+const THREAD_UPDATE_MS = 200;
 const AGENT_REPLIED = badge("AGENT REPLIED", "#8957e5");
 
 // The talk with the agent about lines of the diff, under its L: key.
@@ -1155,8 +1157,8 @@ export class Review implements vscode.Disposable {
     await vscode.commands.executeCommand("vscode.changes", `${sha.slice(0, 7)} ${title}`, resources);
   }
 
-  async revealThread(key: string): Promise<void> {
-    this.markRead(this.answers.get(`agent:${key}`), this.answers.get(key));
+  // False when the thread has no place in the diff.
+  async revealThread(key: string): Promise<boolean> {
     const question = this.questions.find((item) => item.key === key);
     if (question && !this.threads.has(key)) {
       this.markRead(this.unreadAnswer([key]));
@@ -1164,10 +1166,20 @@ export class Review implements vscode.Disposable {
     }
     const posted = /^c\d+$/.test(key) ? this.posted.get(key.slice(1)) : undefined;
     const thread = this.threads.get(posted ? `gh:${posted.url}` : key);
-    if (!thread) return;
-    const filePath = this.pathOf(thread.uri);
-    if (filePath) await this.openDiff(filePath, thread.range ? thread.range.start.line + 1 : undefined);
-    thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    const filePath = thread && this.pathOf(thread.uri);
+    if (!filePath) {
+      this.markRead(this.answers.get(`agent:${key}`), this.answers.get(key));
+      return false;
+    }
+    // VS Code shows the reply box twice when a thread changes while its editor opens, so the thread
+    // is expanded before that, and marked read by watchReading only once it is on screen.
+    if (thread.collapsibleState !== vscode.CommentThreadCollapsibleState.Expanded) {
+      thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      await new Promise((resolve) => setTimeout(resolve, THREAD_UPDATE_MS));
+    }
+    await this.openDiff(filePath, thread.range ? thread.range.start.line + 1 : undefined);
+    this.watchReading();
+    return true;
   }
 
   pathOf(uri: vscode.Uri): string | undefined {
