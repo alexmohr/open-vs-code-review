@@ -1166,6 +1166,46 @@
           "command": "review.fixAndCommit",
           "when": "view == review.tree && viewItem =~ /^(ghThread|postedDraft)$/",
           "group": "2_agent@1"
+        },
+        {
+          "command": "review.stageComment",
+          "when": "view == review.tree && viewItem == unpostedDraft && !isMac || view == review.tree && viewItem == stagedDraft && listMultiSelection && !isMac",
+          "group": "0_draft@1"
+        },
+        {
+          "command": "review.stageComment.mac",
+          "when": "view == review.tree && viewItem == unpostedDraft && isMac || view == review.tree && viewItem == stagedDraft && listMultiSelection && isMac",
+          "group": "0_draft@1"
+        },
+        {
+          "command": "review.unstageComment",
+          "when": "view == review.tree && viewItem == stagedDraft && !isMac || view == review.tree && viewItem == unpostedDraft && listMultiSelection && !isMac",
+          "group": "0_draft@2"
+        },
+        {
+          "command": "review.unstageComment.mac",
+          "when": "view == review.tree && viewItem == stagedDraft && isMac || view == review.tree && viewItem == unpostedDraft && listMultiSelection && isMac",
+          "group": "0_draft@2"
+        },
+        {
+          "command": "review.postNow",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && !isMac",
+          "group": "0_draft@3"
+        },
+        {
+          "command": "review.postNow.mac",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && isMac",
+          "group": "0_draft@3"
+        },
+        {
+          "command": "review.deleteComment",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && !isMac",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "review.deleteComment.mac",
+          "when": "view == review.tree && viewItem =~ /^(unposted|staged)Draft$/ && isMac",
+          "group": "9_delete@1"
         }
       ],
       "editor/lineNumber/context": [

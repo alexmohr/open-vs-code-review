@@ -40,7 +40,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const tree = new Tree();
   // Checkboxes stay independent: a file's box is "viewed on GitHub", its hunks' boxes "seen", and
   // the review links the two itself.
-  const view = vscode.window.createTreeView("review.tree", { treeDataProvider: tree, showCollapseAll: true, manageCheckboxStateManually: true });
+  const view = vscode.window.createTreeView("review.tree", { treeDataProvider: tree, showCollapseAll: true, canSelectMany: true, manageCheckboxStateManually: true });
   const overview = new Overview(() => review);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = "review.overview";
@@ -108,9 +108,18 @@ export function activate(context: vscode.ExtensionContext): void {
     return review;
   }
 
+  // The sidebar also passes every selected row, so a command that takes one refuses several
+  // instead of silently acting on the clicked one.
+  function onOne<T>(run: (target: T) => unknown) {
+    return guard((target: T, selected?: unknown) => {
+      if (Array.isArray(selected) && selected.length > 1) throw new Error("this works on one row; select only that one");
+      return run(target);
+    });
+  }
+
   // Buttons and menus pass what they were clicked on; shortcuts pass nothing.
   function onThread<T>(kind: RegExp, run: (target: T | vscode.CommentThread) => unknown) {
-    return guard(async (target?: T) => {
+    return onOne(async (target?: T) => {
       const found = target ?? await current().threadAtCursor(kind);
       if (found) await run(found);
     });
@@ -123,11 +132,19 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
-  // A draft by its comment in the editor or its row in the sidebar.
-  function onDraft(run: (n: string) => unknown) {
-    return guard(async (target?: Note | { n: string }) => {
-      const found = target ?? await current().noteAtCursor(/^(draft|staged)$/);
-      if (found) await run(found instanceof Note ? found.key : found.n);
+  // A draft by its comment in the editor, or the selected ones by their rows in the sidebar.
+  function onDrafts(run: (numbers: string[]) => unknown) {
+    return guard(async (target?: Note | { n: string }, selected?: unknown) => {
+      const r = current();
+      if (Array.isArray(selected) && selected.length > 1) {
+        // An inline button gets the whole selection, whatever kinds of rows are in it.
+        const numbers = (selected as { kind: string; n: string }[])
+          .filter((node) => node.kind === "draft" && !r.posted.has(node.n)).map((node) => node.n);
+        if (numbers.length) await run(numbers.sort((a, b) => Number(a) - Number(b)));
+        return;
+      }
+      const found = target ?? await r.noteAtCursor(/^(draft|staged)$/);
+      if (found) await run([found instanceof Note ? found.key : found.n]);
     });
   }
 
@@ -223,8 +240,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.nextUnseenHunk", guard(() => current().nextUnseen())),
     vscode.commands.registerCommand("review.continueReview", guard(() => current().nextUnseen("pr"))),
     vscode.commands.registerCommand("review.nextUnseenSince", guard(() => current().nextUnseen("delta"))),
-    vscode.commands.registerCommand("review.markFileSeen", guard((node: { path: string }) => markFile(node.path, true))),
-    vscode.commands.registerCommand("review.markFileUnseen", guard((node: { path: string }) => markFile(node.path, false))),
+    vscode.commands.registerCommand("review.markFileSeen", onOne((node: { path: string }) => markFile(node.path, true))),
+    vscode.commands.registerCommand("review.markFileUnseen", onOne((node: { path: string }) => markFile(node.path, false))),
     // A cited standard's Markdown at the clause: "12-20" or "1974,2125-2127", the first range.
     vscode.commands.registerCommand("review.openStandard", guard(async (file: string, lines: string) => {
       const [first] = lines.split(",");
@@ -318,16 +335,16 @@ export function activate(context: vscode.ExtensionContext): void {
           .catch((error: Error) => void vscode.window.showWarningMessage(`Review: ${error.message}`));
       }
     })),
-    vscode.commands.registerCommand("review.postNow", onDraft((n) => current().postNow(n))),
-    vscode.commands.registerCommand("review.stageComment", onDraft((n) => current().setStaged(n, true))),
-    vscode.commands.registerCommand("review.unstageComment", onDraft((n) => current().setStaged(n, false))),
-    vscode.commands.registerCommand("review.toggleStaged", onDraft((n) => current().setStaged(n))),
+    vscode.commands.registerCommand("review.postNow", onDrafts((numbers) => current().postNow(numbers))),
+    vscode.commands.registerCommand("review.stageComment", onDrafts((numbers) => current().setStaged(numbers, true))),
+    vscode.commands.registerCommand("review.unstageComment", onDrafts((numbers) => current().setStaged(numbers, false))),
+    vscode.commands.registerCommand("review.toggleStaged", onDrafts((numbers) => current().setStaged(numbers))),
     vscode.commands.registerCommand("review.workOnPr", guard(workOnPr)),
     vscode.commands.registerCommand("review.openPr", guard(openPr)),
     vscode.commands.registerCommand("review.openBranchPr", guard(openBranchPr)),
     vscode.commands.registerCommand("review.reviewWithAgent", guard(() => current().reviewWithAgent())),
     vscode.commands.registerCommand("review.fixThread", onThread(/^(other|agent):gh:/, (target) => current().fix(target))),
-    vscode.commands.registerCommand("review.fixAndCommit", guard((target: ThreadTarget) => current().fix(target, true))),
+    vscode.commands.registerCommand("review.fixAndCommit", onOne((target: ThreadTarget) => current().fix(target, true))),
     vscode.commands.registerCommand("review.replyOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, false))),
     vscode.commands.registerCommand("review.replyAndResolve", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, true))),
     vscode.commands.registerCommand("review.resolveOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().toggleResolveOnGitHub(target))),
@@ -335,10 +352,10 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.env.clipboard.writeText(current().link(target));
       vscode.window.setStatusBarMessage("Review: link copied", 2000);
     })),
-    vscode.commands.registerCommand("review.openOnGitHub", guard((target: ThreadTarget) =>
+    vscode.commands.registerCommand("review.openOnGitHub", onOne((target: ThreadTarget) =>
       vscode.env.openExternal(vscode.Uri.parse(current().link(target))))),
     vscode.commands.registerCommand("review.postAnswer", onNote(/^answer$/, (note) => current().postAnswer(note))),
-    vscode.commands.registerCommand("review.deleteComment", onNote(/^(draft|staged)$/, (note) => current().deleteDraft(note))),
+    vscode.commands.registerCommand("review.deleteComment", onDrafts((numbers) => current().deleteDrafts(numbers))),
   );
   // A command has one title, so each button naming its shortcut has a twin with the macOS glyphs.
   for (const { command } of context.extension.packageJSON.contributes.commands as { command: string }[]) {

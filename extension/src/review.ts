@@ -1318,28 +1318,61 @@ export class Review implements vscode.Disposable {
     return thread?.comments[0]?.url || comment;
   }
 
-  // One draft published as a single comment, outside any review, by the skill's build_review.py,
-  // which also marks it so the review's posting step skips it.
-  async postNow(n: string): Promise<void> {
-    const item = this.state?.comments?.items.find((c) => c.n === n);
-    if (!item || !this.target || this.target.local) throw new Error("only a draft of a PR review can be posted");
-    if (this.posted.has(n)) throw new Error(`comment ${n} is already on ${this.forge}`);
+  // Drafts published as single comments, outside any review.
+  async postNow(numbers: string[]): Promise<void> {
+    const items = numbers.map((n) => this.state?.comments?.items.find((c) => c.n === n));
+    if (!this.target || this.target.local || items.some((item) => !item)) throw new Error("only a draft of a PR review can be posted");
+    const already = numbers.filter((n) => this.posted.has(n));
+    if (already.length) throw new Error(`comment ${already.join(", ")} is already on ${this.forge}`);
+    const [first] = items as DraftComment[];
+    const one = items.length === 1;
     const answer = await vscode.window.showWarningMessage(
-      `Post comment ${n} on ${item.location} now, on its own and visible to everyone?`,
-      { modal: true, detail: item.body }, "Post Now");
+      one ? `Post comment ${first.n} on ${first.location} now, on its own and visible to everyone?`
+        : `Post ${items.length} comments now, each on its own and visible to everyone?`,
+      { modal: true, detail: one ? first.body : items.map((item) => `${item!.n}. ${item!.location}`).join("\n") }, "Post Now");
     if (answer !== "Post Now") return;
+    const urls: string[] = [];
+    let failure: Error | undefined;
+    await vscode.window.withProgress({ location: { viewId: "review.tree" } }, async () => {
+      // In turn: each run rewrites comments.md.
+      for (const n of numbers) {
+        try {
+          urls.push(await this.postOne(n));
+          log(`posted comment ${n}: ${urls[urls.length - 1]}`);
+        } catch (error) {
+          const done = numbers.slice(0, urls.length);
+          failure = new Error(`comment ${n} not posted: ${(error as Error).message}`
+            + (one ? "" : ` (posted: ${done.join(", ") || "none"}; not tried: ${numbers.slice(urls.length + 1).join(", ") || "none"})`));
+          break;
+        }
+      }
+      if (urls.length) {
+        await this.sync(true).catch((error) => {
+          if (!failure) throw error;
+          log(`after posting: ${error.message}`);
+        });
+      }
+    });
+    if (failure) throw failure;
+    if (!one) {
+      void vscode.window.showInformationMessage(`Review: comments ${numbers.join(", ")} posted.`);
+      return;
+    }
+    void vscode.window.showInformationMessage(`Review: comment ${first.n} posted.`, "Open in Browser").then((open) => {
+      if (open) void vscode.env.openExternal(vscode.Uri.parse(urls[0]));
+    });
+  }
+
+  // Posted by the skill's build_review.py, which also marks the draft so the review's posting
+  // step skips it.
+  private postOne(n: string): Promise<string> {
     const script = path.join(path.dirname(scriptPath()), "build_review.py");
-    const url = await new Promise<string>((done, fail) => {
+    return new Promise<string>((done, fail) => {
       cp.execFile("python3", ["-I", script, "--post-one", n, path.join(this.backend.dir, "comments.md")],
         { cwd: this.backend.dir, timeout: 60000 }, (error, stdout, stderr) => {
           if (error) fail(new Error((stderr || stdout || error.message).trim()));
           else done(stdout.trim());
         });
-    });
-    log(`posted comment ${n}: ${url}`);
-    await this.sync(true);
-    void vscode.window.showInformationMessage(`Review: comment ${n} posted.`, "Open in Browser").then((open) => {
-      if (open) void vscode.env.openExternal(vscode.Uri.parse(url));
     });
   }
 
@@ -1802,12 +1835,14 @@ export class Review implements vscode.Disposable {
     this.changed.fire();
   }
 
-  async setStaged(n: string, staged?: boolean): Promise<void> {
+  // Without staged, each one is toggled.
+  async setStaged(numbers: string[], staged?: boolean): Promise<void> {
     const comments = this.state?.comments;
-    const item = comments?.items.find((c) => c.n === n);
-    if (!comments || !item) return;
-    if (this.editing().some((note) => note.key === n)) throw new Error("save or cancel the edit first");
-    this.state = await this.backend.save({ comments: { version: comments.version, stage: { [n]: staged ?? !item.staged } } });
+    const items = (comments?.items || []).filter((c) => numbers.includes(c.n));
+    if (!comments || !items.length) return;
+    if (this.editing().some((note) => numbers.includes(note.key))) throw new Error("save or cancel the edit first");
+    const stage = Object.fromEntries(items.map((item) => [item.n, staged ?? !item.staged]));
+    this.state = await this.backend.save({ comments: { version: comments.version, stage } });
     this.renderThreads();
     this.changed.fire();
   }
@@ -1859,12 +1894,15 @@ export class Review implements vscode.Disposable {
     this.changed.fire();
   }
 
-  async deleteDraft(note: Note): Promise<void> {
+  async deleteDrafts(numbers: string[]): Promise<void> {
     const comments = this.state?.comments;
-    if (!comments) return;
-    const answer = await vscode.window.showWarningMessage(`Delete draft comment ${note.key}?`, { modal: true }, "Delete");
+    const items = (comments?.items || []).filter((c) => numbers.includes(c.n));
+    if (!comments || !items.length) return;
+    const [question, detail] = items.length === 1 ? [`Delete draft comment ${items[0].n}?`, undefined]
+      : [`Delete ${items.length} draft comments?`, items.map((item) => `${item.n}. ${item.location}`).join("\n")];
+    const answer = await vscode.window.showWarningMessage(question, { modal: true, detail }, "Delete");
     if (answer !== "Delete") return;
-    this.state = await this.backend.save({ comments: { version: comments.version, deletes: [note.key] } });
+    this.state = await this.backend.save({ comments: { version: comments.version, deletes: items.map((item) => item.n) } });
     this.renderThreads();
     this.changed.fire();
   }
