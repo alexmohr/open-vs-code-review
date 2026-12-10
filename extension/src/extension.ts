@@ -70,11 +70,14 @@ export function activate(context: vscode.ExtensionContext): void {
     provideCodeLenses: (document) => {
       const shown = review?.spansFor(document.uri);
       if (!review || !shown) return [];
+      const left = review.unseen(shown.kind) > 0;
       return shown.spans.flatMap((span) => {
         const range = new vscode.Range(span.start - 1, 0, span.start - 1, 0);
         const size = `+${span.added} -${span.removed}`;
         if (review!.seen.has(span.key)) {
-          return [new vscode.CodeLens(range, { title: `$(check) seen (${size})`, command: "review.markHunk", arguments: [span.key, false], tooltip: "Mark this hunk unseen" })];
+          const lens = [new vscode.CodeLens(range, { title: `$(check) seen (${size})`, command: "review.markHunk", arguments: [span.key, false], tooltip: "Mark this hunk unseen" })];
+          if (left) lens.push(new vscode.CodeLens(range, { title: "$(arrow-down) next unseen", command: "review.nextUnseenHunk", arguments: [shown.kind, span.key] }));
+          return lens;
         }
         return [
           new vscode.CodeLens(range, { title: `$(eye) mark seen (${size})`, command: "review.markHunk", arguments: [span.key, true] }),
@@ -244,7 +247,8 @@ export function activate(context: vscode.ExtensionContext): void {
       current().toggleAt(uri, line);
     })),
     vscode.commands.registerCommand("review.openHunk", guard((key: string) => current().openHunkByKey(key))),
-    vscode.commands.registerCommand("review.nextUnseenHunk", guard(() => current().nextUnseen())),
+    vscode.commands.registerCommand("review.nextUnseenHunk", guard((kind?: "pr" | "delta", key?: string) =>
+      (typeof key === "string" ? current().nextUnseen(kind, false, key) : current().nextUnseen()))),
     vscode.commands.registerCommand("review.continueReview", guard(() => current().nextUnseen("pr"))),
     vscode.commands.registerCommand("review.nextUnseenSince", guard(() => current().nextUnseen("delta"))),
     vscode.commands.registerCommand("review.markFileSeen", onOne((node: { path: string }) => markFile(node.path, true))),
