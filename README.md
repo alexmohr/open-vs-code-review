@@ -11,7 +11,8 @@ the PR head:
 - the whole diff, with the draft comments and every review thread at their lines;
 - drafts split into staged, not staged, pending on GitHub and posted; edit, delete or post one on
   its own. Stage a comment once you read it (the ones you write or edit yourself are staged): only staged comments go into the review, posting
-  warns about the others, and a rewrite by the agent unstages it;
+  warns about the others, and a rewrite by the agent unstages it. Select several in the sidebar
+  (Shift or Ctrl/Cmd click) to stage, unstage, post or delete them together from the context menu;
 - no threads resolved on GitHub or dropped in the agent session;
 - the overview, the commits, what changed since your review, files marked viewed on GitHub;
 - GitHub threads marked "done for me" (Ctrl+Alt+D), kept on your machine and never sent to
