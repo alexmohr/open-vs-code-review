@@ -11,6 +11,7 @@ import { COMMANDS, command as commandUri, localize } from "./links";
 import * as opencode from "./opencode";
 import { quotesMarkdown, splitContext } from "./cites";
 import * as hunks from "./hunks";
+import * as local from "./local";
 import * as terminal from "./terminal";
 import * as worktrees from "./worktree";
 import { Target, folders, forgeName, headRef, headWorktree, openWindow, parseTarget, requestName, targetText } from "./launch";
@@ -97,6 +98,8 @@ const MARK_COLOR: Record<Mark, string> = {
   answered: "#3794ff", open: "#d29922",
 };
 
+// Git knows it in every repository; every path is missing from it.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const READ_AFTER_MS = 3000;
 const AGENT_REPLIED = badge("AGENT REPLIED", "#8957e5");
 
@@ -134,7 +137,23 @@ function lines(location: string): { path: string; start: number; end: number } |
 export class Review implements vscode.Disposable {
   readonly name: string;
   state?: State;
+  // The diff under review, with the edits made in its checkout since.
   files: DiffFile[] = [];
+  // The same diff as stored, without them: what GitHub and the posting step know.
+  private reviewed: DiffFile[] = [];
+  private diffVersion = "";
+  // Set while the checkout holds the reviewed commit and whatever was done on top of it.
+  private live?: { ref: string; trees: local.Trees };
+  private trees?: { key: string; trees?: local.Trees };
+  // What the working tree changes against the reviewed state, which drafts sit on, and against
+  // the PR's head on GitHub, which its threads sit on.
+  private edits: DiffFile[] = [];
+  private headEdits?: DiffFile[];
+  // The edits that are not on GitHub yet.
+  localChanges?: { from: string; files: DiffFile[] };
+  private localQueue: Promise<unknown> = Promise.resolve();
+  private localTimer?: NodeJS.Timeout;
+  private repoWatcher?: vscode.Disposable;
   github: GitHubState = { enabled: false };
   chat: ChatState = { messages: [], listening: false, answering: false, queued: 0 };
   target?: Target;
@@ -226,6 +245,12 @@ export class Review implements vscode.Disposable {
     }, null, this.disposables);
     vscode.window.onDidChangeTextEditorVisibleRanges(() => this.watchReading(), null, this.disposables);
     vscode.window.onDidChangeWindowState(() => this.watchReading(), null, this.disposables);
+    vscode.workspace.onDidSaveTextDocument((document) => {
+      if (document.uri.scheme === "file") this.editedSoon(document.uri);
+    }, null, this.disposables);
+    vscode.window.onDidChangeWindowState((window) => {
+      if (window.focused && this.repo) this.editedSoon(vscode.Uri.file(path.join(this.repo, "x")));
+    }, null, this.disposables);
     // Threads resolved on github.com or by the agent change no local file; reread on return.
     vscode.window.onDidChangeWindowState((window) => {
       if (!window.focused || !this.target || this.target.local || Date.now() - this.fetched < 30000) return;
@@ -242,6 +267,8 @@ export class Review implements vscode.Disposable {
     for (const timer of this.reading.values()) clearTimeout(timer);
     clearInterval(this.timer);
     clearInterval(this.polling);
+    clearTimeout(this.localTimer);
+    this.repoWatcher?.dispose();
     for (const thread of this.threads.values()) thread.dispose();
     this.threads.clear();
     for (const item of this.disposables) item.dispose();
@@ -378,7 +405,143 @@ export class Review implements vscode.Disposable {
       this.onBranch = !!branch && current === branch;
     }
     this.commits.clear();
+    this.live = undefined;
+    this.trees = undefined;
+    this.watchRepo();
     this.changed.fire();
+  }
+
+  // Edits by an agent or another editor; saves in this window come as events of their own.
+  private watchRepo(): void {
+    this.repoWatcher?.dispose();
+    this.repoWatcher = undefined;
+    // Outside the window's folders this would be a recursive watcher of its own.
+    if (!folders().includes(this.repo)) return;
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(this.repo), "**/*"));
+    for (const event of [watcher.onDidChange, watcher.onDidCreate, watcher.onDidDelete]) event((uri) => this.editedSoon(uri));
+    this.repoWatcher = watcher;
+  }
+
+  private editedSoon(uri: vscode.Uri): void {
+    const filePath = this.pathOf(uri);
+    if (!filePath || /^\.git(\/|$)/.test(filePath) || this.localTimer) return;
+    this.localTimer = setTimeout(() => {
+      this.localTimer = undefined;
+      const before = JSON.stringify([this.files, this.edits, this.headEdits, this.localChanges]);
+      void this.readLocal().then(() => {
+        if (JSON.stringify([this.files, this.edits, this.headEdits, this.localChanges]) === before) return;
+        this.renderThreads();
+        this.changed.fire();
+      });
+    }, 500);
+  }
+
+  // The local edits, as if they were committed on top of what is reviewed.
+  private readLocal(): Promise<void> {
+    const run = this.localQueue.then(() => this.readLocalNow()).catch((error) => {
+      log(`local changes: ${error.message}`);
+      this.live = undefined;
+      this.noLocal();
+    });
+    this.localQueue = run;
+    return run;
+  }
+
+  private noLocal(): void {
+    this.files = this.reviewed;
+    this.edits = [];
+    this.headEdits = undefined;
+    this.localChanges = undefined;
+  }
+
+  private async readLocalNow(): Promise<void> {
+    this.live = await this.findLive();
+    if (!this.live) {
+      this.noLocal();
+      return;
+    }
+    const { head, base } = this.live.trees;
+    const pushed = this.target?.local ? undefined : this.prHead();
+    const forge = pushed && pushed !== this.commit && await gitx.hasCommit(this.repo, pushed) ? pushed : undefined;
+    const revs = [head, base, forge].filter((rev): rev is string => !!rev);
+    const found = await local.changes(this.repo, revs);
+    this.edits = found[0];
+    this.files = base ? local.merge(this.reviewed, this.edits, found[1]) : this.reviewed;
+    // With a head this checkout does not have, the threads' lines cannot be followed.
+    this.headEdits = forge ? found[found.length - 1] : pushed && pushed !== this.commit ? undefined : this.edits;
+    // Edits that were pushed meanwhile are GitHub's, not local ones.
+    const onTop = forge && await gitx.isAncestor(this.repo, forge, "HEAD");
+    const files = onTop ? this.headEdits! : this.edits;
+    this.localChanges = files.length ? { from: onTop ? forge : head, files } : undefined;
+  }
+
+  private async findLive(): Promise<Review["live"]> {
+    if (!this.commit || !this.repo) return undefined;
+    const head = await gitx.head(this.repo).catch(() => "");
+    const ref = (await gitx.git(this.repo, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "")).trim();
+    if (!this.target?.local) this.workingTree = head === this.commit;
+    if (head !== this.commit) {
+      // Commits made on top of the reviewed one, but not some later branch that contains it.
+      const same = this.target?.local || this.live?.ref === ref || worktrees.isTemporary(this.repo)
+        || (ref !== "HEAD" && ref === this.headBranch());
+      if (!same || !(await gitx.isAncestor(this.repo, this.commit, "HEAD"))) return undefined;
+    }
+    const key = [this.repo, this.commit, this.diffVersion].join("\0");
+    if (this.trees?.key !== key) {
+      const trees = await local.trees(this.repo, this.commit, path.join(this.backend.dir, "pr.diff"), !!this.target?.local);
+      if (!trees?.base) log(`local changes: pr.diff does not apply to ${this.commit.slice(0, 7)}`);
+      this.trees = { key, trees };
+    }
+    return this.trees.trees && { ref, trees: this.trees.trees };
+  }
+
+  private headBranch(): string {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(this.backend.dir, "pr.json"), "utf-8")).headRefName || "";
+    } catch {
+      // A local review has no pr.json.
+      return "";
+    }
+  }
+
+  // Where reviewed lines are in the checkout's file now; `edits` is what moved them.
+  private nowAt(filePath: string, line: number, edits: DiffFile[] | undefined = this.edits): number {
+    if (!this.live) return line;
+    return local.toWorking(edits?.find((file) => file.old === filePath), line);
+  }
+
+  // The reviewed lines behind lines of the editor, unless those are a local edit.
+  private reviewedAt(filePath: string, line: number): number | undefined {
+    if (!this.live) return line;
+    return local.toReviewed(this.edits.find((file) => file.path === filePath), line);
+  }
+
+  isEdited(filePath: string): boolean {
+    return !!this.localChanges?.files.some((file) => file.path === filePath);
+  }
+
+  // Whether GitHub's diff has the file, and so a viewed flag for it.
+  isReviewed(filePath: string): boolean {
+    return this.reviewed.some((file) => file.path === filePath);
+  }
+
+  async openLocal(filePath?: string): Promise<void> {
+    const found = this.localChanges;
+    if (!found) {
+      void vscode.window.showInformationMessage("Review: no local changes.");
+      return;
+    }
+    const sides = (file: DiffFile): [vscode.Uri, vscode.Uri] => [
+      this.virtual(file.old, "new", `blob:${found.from}`),
+      file.status === "deleted" ? this.virtual(file.path, "new", `blob:${EMPTY_TREE}`) : vscode.Uri.file(path.join(this.repo, file.path)),
+    ];
+    const one = filePath && found.files.find((file) => file.path === filePath);
+    if (one) {
+      await vscode.commands.executeCommand("vscode.diff", ...sides(one), `${path.basename(one.path)} (local changes)`, { preview: true });
+      return;
+    }
+    await vscode.commands.executeCommand("vscode.changes", "Local changes",
+      found.files.map((file) => [vscode.Uri.file(path.join(this.repo, file.path)), ...sides(file)]));
   }
 
   schedule(): void {
@@ -400,7 +563,8 @@ export class Review implements vscode.Disposable {
   async sync(withGitHub: boolean): Promise<void> {
     const [state, diff, chat] = await Promise.all([this.backend.state(), this.backend.diff(), this.backend.chat()]);
     this.state = state;
-    this.files = diff.files;
+    this.reviewed = diff.files;
+    this.diffVersion = diff.version;
     // A new answer to Post means the review changed on GitHub; read it again.
     const posts = chat.messages.filter((m) => m.about === "post" && m.role === "assistant").length;
     if (posts > this.posts) {
@@ -424,6 +588,7 @@ export class Review implements vscode.Disposable {
       else this.github = github;
       this.seenFromViewed();
     }
+    await this.readLocal();
     this.renderThreads();
     this.pollWhilePending();
     void this.loadDelta().catch((error) => log(`since review: ${error.message}`));
@@ -438,7 +603,7 @@ export class Review implements vscode.Disposable {
 
   rightUri(filePath: string): vscode.Uri {
     const file = this.file(filePath);
-    if ((this.workingTree || this.onBranch) && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
+    if ((this.workingTree || this.onBranch || this.live) && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
     return this.virtual(filePath, "new", "pr");
   }
 
@@ -463,6 +628,10 @@ export class Review implements vscode.Disposable {
     if (rev === "pr") {
       const file = this.file(filePath);
       if (!file) return "";
+      const base = this.live?.trees.base;
+      if (side === "old" && base) {
+        return file.status === "added" ? "" : (await gitx.show(this.repo, base, file.old || filePath)) ?? "";
+      }
       const newText = file.status === "deleted" ? "" : await this.headText(filePath);
       return side === "new" ? newText : gitx.oldSide(file, newText);
     }
@@ -483,7 +652,8 @@ export class Review implements vscode.Disposable {
   }
 
   private async headText(filePath: string): Promise<string> {
-    if (this.workingTree) {
+    // A PR's head is its commit, whatever was edited in the checkout since.
+    if (this.target?.local) {
       try {
         return await fs.promises.readFile(path.join(this.repo, filePath), "utf-8");
       } catch {
@@ -540,7 +710,8 @@ export class Review implements vscode.Disposable {
     const uri = full === this.commit ? this.rightUri(filePath) : this.virtual(filePath, "new", `blob:${full}`);
     const document = await vscode.workspace.openTextDocument(uri);
     const options: vscode.TextDocumentShowOptions = { preview: true };
-    if (line) options.selection = new vscode.Range(line - 1, 0, line - 1, 0);
+    const at = line && full === this.commit ? this.nowAt(filePath, line) : line;
+    if (at) options.selection = new vscode.Range(at - 1, 0, at - 1, 0);
     await vscode.window.showTextDocument(document, options);
   }
 
@@ -648,7 +819,7 @@ export class Review implements vscode.Disposable {
   // A file whose hunks are all seen is viewed on GitHub; one with an unseen hunk is not.
   private async syncViewed(keys: string[]): Promise<void> {
     if (!this.github.enabled || !this.github.seen) return;
-    const touched = new Set(this.allSpans("pr").filter((span) => keys.includes(span.key)).map((span) => span.path));
+    const touched = new Set(this.allSpans("pr").filter((span) => keys.includes(span.key)).map((span) => span.path).filter((p) => this.isReviewed(p)));
     let changed = false;
     for (const filePath of touched) {
       const viewed = this.github.seen[filePath]?.state === "VIEWED";
@@ -668,7 +839,8 @@ export class Review implements vscode.Disposable {
   // seen when GitHub drops the flag because the file changed: only the changed hunks are new.
   private seenFromViewed(): void {
     const viewed = new Set(Object.entries(this.github.seen || {}).filter(([, s]) => s.state === "VIEWED").map(([p]) => p));
-    const keys = this.allSpans("pr").filter((span) => viewed.has(span.path) && !this.seen.has(span.key)).map((span) => span.key);
+    // Only what was on GitHub to view: a local edit stays unseen.
+    const keys = this.reviewed.flatMap((file) => hunks.spans(file)).filter((span) => viewed.has(span.path) && !this.seen.has(span.key)).map((span) => span.key);
     if (keys.length) this.seen.set(keys, true);
   }
 
@@ -810,7 +982,7 @@ export class Review implements vscode.Disposable {
     for (const [key, thread] of this.threads) {
       const found = (this.github.pr?.threads || []).find((t) => t.comments.some((c) => c.url.endsWith(`#discussion_r${id}`) || c.url.endsWith(`#note_${id}`) || c.url.endsWith(`r${id}`)));
       if (found && !this.hidden(found) && thread.uri.toString() === this.rightUri(found.path).toString()
-          && thread.range?.end.line === (found.line ?? found.original ?? 0) - 1) {
+          && thread.range?.end.line === (found.line === null ? found.original ?? 0 : this.nowAt(found.path, found.line, this.headEdits || [])) - 1) {
         await this.revealThread(key);
         return;
       }
@@ -1020,6 +1192,8 @@ export class Review implements vscode.Disposable {
     for (const item of this.state?.comments?.items || []) {
       const at = lines(item.location);
       if (!at) continue;
+      const start = this.nowAt(at.path, at.start);
+      const range = new vscode.Range(start - 1, 0, Math.max(start, this.nowAt(at.path, at.end)) - 1, 0);
       const posted = item.posted ? { url: this.threadUrl(item.posted), pending: false } : this.postedAs(at.path, at.start, at.end, item);
       if (posted) {
         // Once posted, the comment is the GitHub thread; a second draft thread would repeat it.
@@ -1031,10 +1205,10 @@ export class Review implements vscode.Disposable {
       const replied = !!answer;
       const note = new Note(rich((replied ? AGENT_REPLIED + " " : "") + badge(`${kind.toUpperCase()} ${item.n}`, MARK_COLOR[kind]) + labelBadge(item.body), item.body, this.links, this.standards(item)),
         { name: `Draft ${item.n}` }, kind, item.staged ? "staged, not posted" : "not staged", undefined, item.n, item.body);
-      this.marks.push({ uri: this.rightUri(at.path), range: new vscode.Range(at.start - 1, 0, at.end - 1, 0), kind });
+      this.marks.push({ uri: this.rightUri(at.path), range, kind });
       want.set(`c${item.n}`, {
         uri: this.rightUri(at.path),
-        range: new vscode.Range(at.start - 1, 0, at.end - 1, 0),
+        range,
         label: `Draft comment ${item.n}${replied ? " - agent replied" : ""}`,
         context: "draft",
         canReply: true,
@@ -1050,8 +1224,11 @@ export class Review implements vscode.Disposable {
       if (!first || thread.side !== "RIGHT" || this.hidden(thread)) continue;
       const draft = mine.get(first.url);
       const line = thread.line ?? thread.original;
-      if (!line || !this.file(thread.path)) continue;
+      if (!line || !(this.file(thread.path) || this.isReviewed(thread.path))) continue;
       const start = thread.start ?? line;
+      // An outdated thread only has lines of some earlier commit.
+      const now = (n: number) => thread.line === null ? n : this.nowAt(thread.path, n, this.headEdits || []);
+      const range = new vscode.Range(now(start) - 1, 0, Math.max(now(start), now(line)) - 1, 0);
       // Questions name the thread itself, so the agent reads what the reviewers said; older ones
       // were asked about its lines and stay with it.
       const lineKey = `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
@@ -1083,10 +1260,10 @@ export class Review implements vscode.Disposable {
       if (!apart) notes.push(...chat);
       const kind: Mark = draft ? (draft.verdict as Mark) : "open";
       const done = this.isDone(thread);
-      if (!done) this.marks.push({ uri: this.rightUri(thread.path), range: new vscode.Range(start - 1, 0, line - 1, 0), kind });
+      if (!done) this.marks.push({ uri: this.rightUri(thread.path), range, kind });
       want.set(draft ? draft.id : `gh:${first.url}`, {
         uri: this.rightUri(thread.path),
-        range: new vscode.Range(start - 1, 0, line - 1, 0),
+        range,
         label: `${replied ? "agent replied, " : ""}${done ? "done for you, " : ""}${fromDraft.size ? (first.pending ? `Pending on ${this.forge}` : "Posted") + from + ", " : ""}open${thread.outdated ? ", outdated" : ""}${draft ? ` - ${draft.id} ${draft.verdict}` : ""}`
           .replace(/^[a-z]/, (c) => c.toUpperCase()),
         context: draft ? `mine:${draft.id}` : `other:${key}`,
@@ -1099,7 +1276,7 @@ export class Review implements vscode.Disposable {
       if (apart && chat.length) {
         want.set(`agent:${key}`, {
           uri: this.rightUri(thread.path),
-          range: new vscode.Range(start - 1, 0, line - 1, 0),
+          range,
           label: replied ? "Agent replied" : "Agent",
           context: `agent:${key}`,
           canReply: true,
@@ -1240,10 +1417,12 @@ export class Review implements vscode.Disposable {
     for (const [key, desired] of want) {
       let thread = this.threads.get(key);
       const signature = JSON.stringify([desired.label, desired.context, !!desired.done, desired.notes.map((n) => [n.author.name, n.savedBody, n.label])]);
-      if (thread && (thread.uri.toString() !== desired.uri.toString() || !thread.range?.isEqual(desired.range))) {
+      if (thread && thread.uri.toString() !== desired.uri.toString()) {
         thread.dispose();
         thread = undefined;
       }
+      // Moved, not made anew: an edit above it must not take a half-typed reply away.
+      if (thread && !thread.range?.isEqual(desired.range)) thread.range = desired.range;
       if (!thread) {
         thread = this.controller.createCommentThread(desired.uri, desired.range, []);
         thread.collapsibleState = desired.expanded
@@ -1282,9 +1461,25 @@ export class Review implements vscode.Disposable {
     }
     const filePath = this.pathOf(thread.uri);
     if (!filePath || !thread.range) return undefined;
+    const at = this.reviewedRange(filePath, thread.range);
+    const start = at?.start ?? thread.range.start.line + 1;
+    const end = at?.end ?? thread.range.end.line + 1;
+    return `L:${filePath}:${start === end ? start : `${start}-${end}`}`;
+  }
+
+  private reviewedRange(filePath: string, range: vscode.Range): { start: number; end: number } | undefined {
+    const start = this.reviewedAt(filePath, range.start.line + 1);
+    const end = this.reviewedAt(filePath, range.end.line + 1);
+    return start !== undefined && end !== undefined ? { start, end } : undefined;
+  }
+
+  // The agent looks lines up in pr.diff, which does not have a local edit.
+  private editContext(thread: vscode.CommentThread): string {
+    const filePath = this.pathOf(thread.uri);
+    if (!filePath || !thread.range || this.reviewedRange(filePath, thread.range)) return "";
     const start = thread.range.start.line + 1;
     const end = thread.range.end.line + 1;
-    return `L:${filePath}:${start === end ? start : `${start}-${end}`}`;
+    return `\n\n_About lines ${start === end ? start : `${start}-${end}`} of \`${filePath}\` as edited locally in ${this.repo}, not in pr.diff._`;
   }
 
   async ask(reply: vscode.CommentReply): Promise<void> {
@@ -1299,7 +1494,7 @@ export class Review implements vscode.Disposable {
       reply.thread.canReply = true;
       this.threads.set(`new:${about}:${Date.now()}`, reply.thread);
     }
-    this.chat = await this.backend.ask(text, about);
+    this.chat = await this.backend.ask(about.startsWith("L:") ? text + this.editContext(reply.thread) : text, about);
     await this.asked();
   }
 
@@ -1597,8 +1792,10 @@ export class Review implements vscode.Disposable {
     if (!filePath || !range) throw new Error("a comment needs lines of the diff's new side");
     const comments = this.state?.comments;
     if (!comments) throw new Error("this review has no comments.md");
+    const at = this.reviewedRange(filePath, range);
+    if (!at) throw new Error("these lines are a local edit that is not in the reviewed diff, so a comment cannot sit there; ask the agent instead");
     this.state = await this.backend.save({ comments: { version: comments.version, adds: [{
-      path: filePath, start: range.start.line + 1, end: range.end.line + 1, body: reply.text,
+      path: filePath, start: at.start, end: at.end, body: reply.text,
     }] } });
     reply.thread.dispose();
     this.renderThreads();

@@ -7,6 +7,8 @@ type Node =
   | { kind: "overview" }
   | { kind: "all" }
   | { kind: "since" }
+  | { kind: "local" }
+  | { kind: "localfile"; path: string }
   | { kind: "continue" }
   | { kind: "hunk"; path: string; key: string; index: number }
   | { kind: "ghthread"; key: string }
@@ -35,6 +37,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       const groups: Node[] = [{ kind: "overview" }, { kind: "all" }];
       if (review.allSpans("pr").length) groups.push({ kind: "continue" });
       if (review.prHead() && review.prHead() !== review.commit) groups.push({ kind: "since" });
+      if (review.localChanges) groups.push({ kind: "local" });
       groups.push({ kind: "group", id: "files" });
       for (const id of ["staged", "unposted", "pending", "posted"] as const) {
         if (this.comments(id).length) groups.push({ kind: "group", id });
@@ -46,6 +49,9 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       return groups;
     }
     if (node.kind === "dir") return this.level(node.path);
+    if (node.kind === "local") {
+      return (review.localChanges?.files || []).map((file): Node => ({ kind: "localfile", path: file.path }));
+    }
     if (node.kind === "file") {
       return review.allSpans("pr").filter((span) => span.path === node.path)
         .map((span, index): Node => ({ kind: "hunk", path: node.path, key: span.key, index }));
@@ -171,6 +177,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const threads = review.githubThreadsFor(node.path).filter((thread) => !review.hidden(thread) && !review.isDone(thread)).length;
         const seen = review.github.seen?.[node.path];
         const notes = [LETTER[file.status] || "M"];
+        if (review.isEdited(node.path)) notes.push("edited");
         if (drafts) notes.push(`${drafts} draft${drafts > 1 ? "s" : ""}`);
         if (threads) notes.push(`${threads} thread${threads > 1 ? "s" : ""}`);
         const unseen = review.unseen("pr", node.path);
@@ -269,6 +276,28 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.command = { command: "review.sinceReview", title: "Since Your Review" };
         return item;
       }
+      case "local": {
+        const files = review.localChanges?.files || [];
+        const item = new vscode.TreeItem("Local changes", vscode.TreeItemCollapsibleState.Collapsed);
+        item.id = "local";
+        item.description = `${files.length} file${files.length === 1 ? "" : "s"}`;
+        item.tooltip = review.target?.local ? "What you changed since the review; its hunks are also under Changed files"
+          : `Your changes that are not on ${review.forge} yet; their hunks are also under Changed files`;
+        item.iconPath = new vscode.ThemeIcon("edit", new vscode.ThemeColor("charts.yellow"));
+        item.command = { command: "review.localChanges", title: "Local Changes" };
+        return item;
+      }
+      case "localfile": {
+        const file = review.localChanges?.files.find((f) => f.path === node.path);
+        const signs = (file?.hunks || []).flatMap((hunk) => hunk.rows.map(([sign]) => sign));
+        const item = new vscode.TreeItem(path.basename(node.path));
+        item.id = `local:${node.path}`;
+        item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
+        item.description = `${LETTER[file?.status || ""] || "M"}  +${signs.filter((s) => s === "+").length} -${signs.filter((s) => s === "-").length}`;
+        item.tooltip = node.path;
+        item.command = { command: "review.localChanges", title: "Local Changes", arguments: [node.path] };
+        return item;
+      }
       case "ghthread": {
         const found = review.githubThreads(true).concat(review.githubThreads(false), review.doneThreads()).find((t) => t.key === node.key);
         const thread = found?.thread;
@@ -316,7 +345,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     for (const [node, state] of event.items) {
       if (node.kind !== "file") continue;
       const viewed = state === vscode.TreeItemCheckboxState.Checked;
-      if (review.github.enabled) await review.backend.seen(node.path, viewed);
+      if (review.github.enabled && review.isReviewed(node.path)) await review.backend.seen(node.path, viewed);
       review.markFileViewed(node.path, viewed);
     }
     review.github = await review.backend.github();

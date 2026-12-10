@@ -234,6 +234,8 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.window.showTextDocument(document, { selection: range, preview: true, viewColumn: vscode.ViewColumn.Beside });
     })),
     vscode.commands.registerCommand("review.sinceReview", guard(() => current().openSinceReview())),
+    vscode.commands.registerCommand("review.localChanges", guard((file?: string) =>
+      current().openLocal(typeof file === "string" ? file : undefined))),
     vscode.commands.registerCommand("review.openTerminal", guard(() => current().attachTerminal(true))),
     vscode.commands.registerCommand("review.chooseSession", guard(() => current().session(true))),
     vscode.commands.registerCommand("review.useSuggestion", onThread(/^mine/, (thread) => current().useSuggestion(thread))),

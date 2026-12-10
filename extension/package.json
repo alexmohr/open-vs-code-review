@@ -342,6 +342,12 @@
         "icon": "$(diff-multiple)"
       },
       {
+        "command": "review.localChanges",
+        "title": "Local Changes",
+        "category": "Review",
+        "icon": "$(edit)"
+      },
+      {
         "command": "review.markHunkAndNext",
         "title": "Mark Hunk Seen and Go to Next Unseen",
         "category": "Review",
