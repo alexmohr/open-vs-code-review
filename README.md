@@ -30,6 +30,8 @@ the PR head:
   cursor and jumps to the next unseen one, Ctrl+Alt+N jumps); a hunk opens in the diff of its
   whole file, or in the multi-file diff with `review.hunkView` set to `all`;
 - the sidebar follows the cursor: it selects the file and hunk you are at in the editor;
+- F4 in a diff opens the file on its own at the cursor's line, also from the left side ("Go to
+  Source Line" in the context menu);
 - your own edits in the review's checkout, shown on save as if they were committed: their hunks join
   the changed files, unseen until you mark them, "Local changes" lists them apart, and comments stay
   on their lines. Nothing is staged or committed for you, and a comment on an edited line can only go to the agent;
