@@ -135,6 +135,8 @@ function markdown(text: string): vscode.MarkdownString {
   return out;
 }
 
+// Below the server's limit on a question, which also counts what the user typed.
+const MAX_SELECTION = 15000;
 const EDITED_LINES = ", not in pr.diff._";
 
 function lines(location: string): { path: string; start: number; end: number } | undefined {
@@ -220,6 +222,8 @@ export class Review implements vscode.Disposable {
   private syncing?: Promise<void>;
   private fetched = 0;
   private again = false;
+  // The last selection sent with a question, so one left behind is not sent with every later one.
+  private sentSelection = "";
 
   constructor(readonly backend: Backend, private readonly context: vscode.ExtensionContext) {
     this.name = path.basename(backend.dir);
@@ -1665,10 +1669,13 @@ export class Review implements vscode.Disposable {
       if (thread.contextValue?.startsWith("new:")) return thread.contextValue.slice(4);
     }
     const filePath = this.pathOf(thread.uri);
-    if (!filePath || !thread.range) return undefined;
-    const at = this.reviewedRange(filePath, thread.range);
-    const start = at?.start ?? thread.range.start.line + 1;
-    const end = at?.end ?? thread.range.end.line + 1;
+    return filePath && thread.range ? this.aboutLines(filePath, thread.range) : undefined;
+  }
+
+  private aboutLines(filePath: string, range: vscode.Range): string {
+    const at = this.reviewedRange(filePath, range);
+    const start = at?.start ?? range.start.line + 1;
+    const end = at?.end ?? range.end.line + 1;
     return `L:${filePath}:${start === end ? start : `${start}-${end}`}`;
   }
 
@@ -1679,12 +1686,77 @@ export class Review implements vscode.Disposable {
   }
 
   // The agent looks lines up in pr.diff, which does not have a local edit.
-  private editContext(thread: vscode.CommentThread): string {
-    const filePath = this.pathOf(thread.uri);
-    if (!filePath || !thread.range || this.reviewedRange(filePath, thread.range)) return "";
-    const start = thread.range.start.line + 1;
-    const end = thread.range.end.line + 1;
+  private editContext(uri: vscode.Uri, range: vscode.Range | undefined): string {
+    const filePath = this.pathOf(uri);
+    if (!filePath || !range || this.reviewedRange(filePath, range)) return "";
+    const start = range.start.line + 1;
+    const end = range.end.line + 1;
     return `\n\n_About lines ${start === end ? start : `${start}-${end}`} of \`${filePath}\` as edited locally in ${this.repo}${EDITED_LINES}`;
+  }
+
+  // Whole lines, without a last one the selection only touches the start of.
+  private selectedLines(selection: vscode.Selection): vscode.Range {
+    const { start, end } = selection;
+    return new vscode.Range(start.line, 0, end.character === 0 && end.line > start.line ? end.line - 1 : end.line, 0);
+  }
+
+  // Lines of one hunk, which a comment can sit on and the agent finds in pr.diff.
+  private inHunk(document: vscode.TextDocument, range: vscode.Range): boolean {
+    return this.commentingRanges(document).some((hunk) => hunk.start.line <= range.start.line && range.end.line <= hunk.end.line);
+  }
+
+  private quoteLines(document: vscode.TextDocument, range: vscode.Range): string {
+    const name = this.pathOf(document.uri) ?? document.uri.fsPath;
+    const start = range.start.line + 1;
+    const end = range.end.line + 1;
+    const old = document.uri.scheme === SCHEME && new URLSearchParams(document.uri.query).get("side") === "old";
+    const where = `_Selected: \`${name}\` ${start === end ? `line ${start}` : `lines ${start}-${end}`}${old ? ", before the change" : ""}_`;
+    const code = document.getText(new vscode.Range(range.start, document.lineAt(range.end.line).range.end));
+    if (code.length > MAX_SELECTION) return `\n\n${where}`;
+    const fence = "`".repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(([run]) => run.length + 1)));
+    return `\n\n${where}\n\n${fence}\n${code}\n${fence}`;
+  }
+
+  // Several lines selected in the editor go with a question, unless it is about them anyway. One
+  // line is more often a stray double click.
+  private selectionContext(thread: vscode.CommentThread): string {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || !["file", SCHEME].includes(editor.document.uri.scheme)) return "";
+    const range = this.selectedLines(editor.selection);
+    if (editor.selection.isEmpty || range.isSingleLine) return "";
+    const id = JSON.stringify([editor.document.uri.toString(), range.start.line, range.end.line]);
+    if (id === this.sentSelection) return "";
+    this.sentSelection = id;
+    if (thread.uri.toString() === editor.document.uri.toString() && thread.range?.contains(range)
+      && this.inHunk(editor.document, range)) return "";
+    return this.quoteLines(editor.document, range);
+  }
+
+  // Ask about the selected lines, or the cursor's: in a comment box where one can sit, else in an
+  // input box, as VS Code offers none on lines outside a hunk or across several.
+  async askSelection(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    const filePath = editor && this.pathOf(editor.document.uri);
+    if (!editor || !filePath || !this.file(filePath) || editor.document.uri.toString() !== this.rightUri(filePath).toString()) {
+      throw new Error("select lines on the right side of a changed file's diff");
+    }
+    const { document } = editor;
+    const range = this.selectedLines(editor.selection);
+    if (this.inHunk(document, range)) {
+      if (!editor.selection.isEmpty) editor.selection = new vscode.Selection(range.start, document.lineAt(range.end.line).range.end);
+      await vscode.commands.executeCommand("workbench.action.addComment");
+      return;
+    }
+    const about = this.aboutLines(filePath, range);
+    const quote = this.quoteLines(document, range);
+    const text = (await vscode.window.showInputBox({ title: `Ask the agent about ${about.slice(2)}`, prompt: "The selected lines are sent along" }))?.trim();
+    if (!text) return;
+    this.chat = await this.backend.ask(text + quote + this.editContext(document.uri, range), about);
+    const asked = this.askedAt(this.chat.messages.filter((message) => message.about === about));
+    if (this.dismissed.has(asked)) this.dismissed.set([asked], false);
+    await this.asked();
+    const thread = this.threads.get(about);
+    if (thread) thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
   }
 
   async ask(reply: vscode.CommentReply): Promise<void> {
@@ -1692,7 +1764,8 @@ export class Review implements vscode.Disposable {
     if (!text) return;
     const about = this.about(reply.thread);
     if (!about) throw new Error("cannot tell what this question is about");
-    const context = about.startsWith("L:") ? this.editContext(reply.thread) : "";
+    const context = this.selectionContext(reply.thread)
+      + (about.startsWith("L:") ? this.editContext(reply.thread.uri, reply.thread.range) : "");
     if (about.startsWith("L:") && !this.isManaged(reply.thread)) {
       const earlier = this.threads.get(about);
       if (earlier) {

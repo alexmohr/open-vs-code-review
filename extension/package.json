@@ -424,6 +424,11 @@
         "category": "Review"
       },
       {
+        "command": "review.askSelection",
+        "title": "Ask Agent About Selected Lines",
+        "category": "Review"
+      },
+      {
         "command": "review.toggleHunkAtLine",
         "title": "Toggle Hunk Seen",
         "category": "Review"
@@ -1313,6 +1318,11 @@
           "group": "navigation@0"
         },
         {
+          "command": "review.askSelection",
+          "when": "review.open",
+          "group": "review@0"
+        },
+        {
           "command": "review.toggleHunkAtLine",
           "when": "review.open",
           "group": "review@1"
@@ -1556,6 +1566,11 @@
         "command": "review.goToSource",
         "key": "f4",
         "when": "isInDiffEditor && editorTextFocus && !commentEditorFocused"
+      },
+      {
+        "command": "review.askSelection",
+        "key": "ctrl+alt+a",
+        "when": "review.open && editorTextFocus && !commentEditorFocused"
       },
       {
         "command": "review.markHunkAndNext",

@@ -352,6 +352,7 @@ export function activate(context: vscode.ExtensionContext): void {
       askInstead();
       return current().ask(reply);
     })),
+    vscode.commands.registerCommand("review.askSelection", guard(() => current().askSelection())),
     vscode.commands.registerCommand("review.askFromKeyboard", () => {
       askUntil = Date.now() + ASK_WITHIN_MS;
       return vscode.commands.executeCommand("editor.action.submitComment");
