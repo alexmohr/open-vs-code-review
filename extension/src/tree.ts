@@ -2,7 +2,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { Review, VERDICT_THEME } from "./review";
 
-type Node =
+export type Node =
   | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "questions" | "threads" | "others" | "done" | "commits" }
   | { kind: "overview" }
   | { kind: "all" }
@@ -72,6 +72,27 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     if (node.id === "done") return review.doneThreads().map(({ key }) => ({ kind: "ghthread", key }));
     if (review.github.error) return [{ kind: "note", text: review.github.error }];
     return (review.github.pr?.commits || []).map((commit) => ({ kind: "commit", sha: commit.sha, title: commit.title }));
+  }
+
+  // Only for the rows under "Changed files", the ones the sidebar reveals.
+  getParent(node: Node): Node | undefined {
+    if (node.kind === "hunk") return { kind: "file", path: node.path };
+    if (node.kind !== "file" && node.kind !== "dir") return undefined;
+    let parent: Node = { kind: "group", id: "files" };
+    let prefix = "";
+    for (;;) {
+      const next = this.level(prefix).find((n) => n.kind === "dir" && n.path !== node.path && node.path.startsWith(n.path));
+      if (next?.kind !== "dir") return parent;
+      parent = next;
+      prefix = next.path;
+    }
+  }
+
+  rowId(node: Node): string | undefined {
+    if (node.kind === "file") return `file:${node.path}`;
+    // The index keeps two identical hunks of a file apart.
+    if (node.kind === "hunk") return `hunk:${node.path}:${node.index}:${node.key}`;
+    return undefined;
   }
 
   // One level of the changed files as folders, a folder with a single subfolder and no files
@@ -174,7 +195,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const hasHunks = review.allSpans("pr").some((span) => span.path === node.path);
         const item = new vscode.TreeItem(path.basename(node.path),
           hasHunks ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-        item.id = `file:${node.path}`;
+        item.id = this.rowId(node);
         item.contextValue = "file";
         item.resourceUri = vscode.Uri.file(path.join(review.repo || "/", node.path));
         const drafts = review.drafts().filter((c) => review.draftThreadPath(c) === node.path).length;
@@ -261,8 +282,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const seen = !!span && review.seen.has(span.key);
         const lines = span ? (span.end > span.start ? `L${span.start}-${span.end}` : `L${span.start}`) : "";
         const item = new vscode.TreeItem(span?.preview || lines);
-        // The index keeps two identical hunks of a file apart.
-        item.id = `hunk:${node.path}:${node.index}:${node.key}`;
+        item.id = this.rowId(node);
         item.description = span ? `${lines}  +${span.added} -${span.removed}` : "";
         item.checkboxState = seen ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
         item.tooltip = seen ? "Seen; uncheck to mark it unseen" : "Check to mark this hunk seen";
