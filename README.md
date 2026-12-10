@@ -48,6 +48,9 @@ the PR head:
   again; the agent's summary and thread verdicts stay as they were;
 - the standards a comment cites, collapsed under it, with their formulas rendered and a link to
   the clause in the standard's own file;
+- several lines as context for a question: select them and press Ctrl+Alt+A ("Ask Agent About
+  Selected Lines" in the context menu), also across hunks or outside them in a changed file; lines
+  selected while you ask in an existing thread are sent along;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote
   the review (`review.openTerminal` also opens that session in a terminal when none shows it);
 - your own PR's review threads ("Work on My PR Review Threads..."): discuss a thread with the
