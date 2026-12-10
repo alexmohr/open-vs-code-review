@@ -599,7 +599,7 @@ def diff_lines(directory, about):
                 mark = lambda n: ">" if n is not None and start <= n <= end else " "  # noqa: E731
                 code = "\n".join(f"{r[0]} {r[2] or '':>5}{mark(r[2])} {r[3]}".rstrip() for r in window)
                 return f"pr.diff: {path}:{lines} (new side)", f"```diff\n{code}\n```"
-    return f"pr.diff: {path}:{lines} (no longer in the diff)", ""
+    return f"pr.diff: {path}:{lines} (outside the diff, or no longer in it)", ""
 
 
 def gh_thread(directory, url):
