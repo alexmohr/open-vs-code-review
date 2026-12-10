@@ -319,8 +319,7 @@ def blob_url(target, commit, path, start, end):
 def links(target, commit, path, start, end, in_diff):
     blob = f"[file at {commit[:10]}]({blob_url(target, commit, path, start, end)})"
     # The PR diff has no anchor for a line it does not show.
-    name = "MR diff" if target.gitlab else "PR diff"
-    return f"[{name}]({diff_url(target, path, start, end)}) | {blob}" if in_diff else blob
+    return f"[PR diff]({diff_url(target, path, start, end)}) | {blob}" if in_diff else blob
 
 
 def excerpt_lines(rows, start, end, crumbs=()):
