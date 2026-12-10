@@ -688,6 +688,11 @@
       ],
       "comments/commentThread/title": [
         {
+          "command": "review.dismissQuestion",
+          "when": "commentController == review && commentThread =~ /^new:/",
+          "group": "inline"
+        },
+        {
           "command": "review.useSuggestion",
           "when": "commentController == review && commentThread =~ /^mine/ && !isMac",
           "group": "inline"

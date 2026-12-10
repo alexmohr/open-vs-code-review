@@ -153,9 +153,14 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
+  // A question by its thread in the editor, or the selected ones by their rows in the sidebar.
   function onQuestions(run: (keys: string[]) => unknown) {
-    return guard((target?: { kind: string; key: string }, selected?: unknown) => {
-      const nodes = Array.isArray(selected) && selected.length > 1 ? selected as { kind: string; key: string }[] : target ? [target] : [];
+    return guard((target?: vscode.CommentThread | { kind: string; key: string }, selected?: unknown) => {
+      if (target && "contextValue" in target) {
+        const key = current().about(target);
+        return key && run([key]);
+      }
+      const nodes = Array.isArray(selected) && selected.length > 1 ? selected as { kind: string; key: string }[] : target ? [target as { kind: string; key: string }] : [];
       return run(nodes.filter((node) => node.kind === "question").map((node) => node.key));
     });
   }
