@@ -20,6 +20,8 @@ the PR head:
 - an "agent replied" marker on threads and drafts whose last word is the agent's, in the editor,
   the Comments panel and the sidebar, until you read it: the thread stays on screen for a few
   seconds, or you open it from the sidebar;
+- your questions on lines of the diff, listed under "Questions to the agent" in the sidebar, the
+  latest first; a click opens the thread at its lines, also after a window reload;
 - the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
