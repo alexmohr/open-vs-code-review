@@ -38,6 +38,21 @@ export function spans(file: DiffFile): Span[] {
   });
 }
 
+// The index in spans(file) of the hunk at a line of one side: the one around it, else the last before.
+export function indexAt(file: DiffFile, line: number, side: "old" | "new"): number {
+  if (side === "new") {
+    const all = spans(file);
+    const inside = all.findIndex((span) => line >= span.start && line <= span.end);
+    return inside >= 0 ? inside : all.filter((span) => span.start <= line).length - 1;
+  }
+  const starts = file.hunks.flatMap(({ rows }) => {
+    if (!rows.some(([sign]) => sign === "+" || sign === "-")) return [];
+    const removed = rows.find(([sign]) => sign === "-")?.[1];
+    return [removed ?? rows.find(([, old]) => old !== null)?.[1] ?? 1];
+  });
+  return starts.filter((start) => start <= line).length - 1;
+}
+
 // `git diff` output in the server's shape: per file, hunks of [sign, old line, new line, text].
 export function parseUnified(text: string): DiffFile[] {
   const files: DiffFile[] = [];

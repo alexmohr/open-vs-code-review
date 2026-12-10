@@ -803,6 +803,23 @@ export class Review implements vscode.Disposable {
     return file ? { kind: "pr", spans: hunks.spans(file) } : undefined;
   }
 
+  // The changed file, and its hunk, that a line of any editor is at.
+  placeAt(uri: vscode.Uri, line: number): { path: string; hunk?: { key: string; index: number } } | undefined {
+    const filePath = this.pathOf(uri);
+    const file = filePath ? this.file(filePath) : undefined;
+    if (!file) return undefined;
+    const query = new URLSearchParams(uri.scheme === SCHEME ? uri.query : "");
+    if (uri.scheme === SCHEME && query.get("dir") !== this.backend.dir) return undefined;
+    const all = hunks.spans(file);
+    const found = (index: number) => (all[index] ? { path: file.path, hunk: { key: all[index].key, index } } : { path: file.path });
+    if (query.get("side") === "old" && query.get("rev") === "pr") return found(hunks.indexAt(file, line, "old"));
+    const shown = this.spansFor(uri);
+    if (shown?.kind === "pr") return found(hunks.indexAt(file, line, "new"));
+    const delta = shown && this.delta?.files.find((f) => f.path === file.path);
+    const key = delta && shown.spans[hunks.indexAt(delta, line, "new")]?.key;
+    return found(key ? all.findIndex((span) => span.key === key) : -1);
+  }
+
   allSpans(kind: "pr" | "delta"): hunks.Span[] {
     const files = kind === "pr" ? this.files : this.delta?.files || [];
     return files.flatMap((file) => hunks.spans(file));
