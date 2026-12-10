@@ -191,6 +191,7 @@ export class Review implements vscode.Disposable {
   private seenStore?: hunks.Seen;
   private doneStore?: hunks.Seen;
   private readStore?: hunks.Seen;
+  private dismissedStore?: hunks.Seen;
   // The unread answer each editor thread shows, and those being read right now.
   private answers = new Map<string, string>();
   private readonly reading = new Map<string, NodeJS.Timeout>();
@@ -272,6 +273,7 @@ export class Review implements vscode.Disposable {
     this.seenStore?.dispose();
     this.doneStore?.dispose();
     this.readStore?.dispose();
+    this.dismissedStore?.dispose();
     for (const timer of this.reading.values()) clearTimeout(timer);
     clearInterval(this.timer);
     clearInterval(this.polling);
@@ -1186,6 +1188,27 @@ export class Review implements vscode.Disposable {
     return this.questions;
   }
 
+  private get dismissed(): hunks.Seen {
+    if (!this.dismissedStore) {
+      this.dismissedStore = new hunks.Seen(this.storeId, "dismissed");
+      this.dismissedStore.onDidChange(() => {
+        this.renderThreads();
+        this.changed.fire();
+      }, null, this.disposables);
+    }
+    return this.dismissedStore;
+  }
+
+  // Named by when its last question was asked, so a later one on the same lines shows the talk again.
+  private askedAt(messages: ChatMessage[]): string {
+    return String(Math.max(0, ...messages.filter((message) => message.role === "user").map((message) => message.time || 0)));
+  }
+
+  dismissQuestions(keys: string[]): void {
+    const found = this.questions.filter(({ key }) => keys.includes(key));
+    if (found.length) this.dismissed.set(found.map(({ messages }) => this.askedAt(messages)), true);
+  }
+
   private readQuestions(elsewhere: Set<string>): LineQuestion[] {
     const found = new Map<string, LineQuestion>();
     for (const message of this.chat.messages) {
@@ -1196,7 +1219,8 @@ export class Review implements vscode.Disposable {
       else found.set(message.about, { key: message.about, ...at, messages: [message] });
     }
     const last = (question: LineQuestion) => Math.max(...question.messages.map((message) => message.time || 0));
-    return [...found.values()].sort((a, b) => last(b) - last(a));
+    return [...found.values()].filter(({ messages }) => !this.dismissed.has(this.askedAt(messages)))
+      .sort((a, b) => last(b) - last(a));
   }
 
   private chatNotes(key: string): Note[] {
@@ -1578,6 +1602,9 @@ export class Review implements vscode.Disposable {
       }
     }
     this.chat = await this.backend.ask(text + context, about);
+    // The same question again while it still waits is not queued twice, so it has to come back here.
+    const asked = this.askedAt(this.chat.messages.filter((message) => message.about === about));
+    if (this.dismissed.has(asked)) this.dismissed.set([asked], false);
     await this.asked();
   }
 
