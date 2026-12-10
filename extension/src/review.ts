@@ -150,7 +150,8 @@ export class Review implements vscode.Disposable {
   private reviewed: DiffFile[] = [];
   private diffVersion = "";
   // Set while the checkout holds the reviewed commit and whatever was done on top of it.
-  private live?: { ref: string; trees: local.Trees };
+  // `rewritten` when the reviewed commit is no longer in its history, after a rebase or an amend.
+  private live?: { ref: string; trees: local.Trees; rewritten?: boolean };
   private trees?: { key: string; trees?: local.Trees };
   // What the working tree changes against the reviewed state, which drafts sit on, and against
   // the PR's head on GitHub, which its threads sit on.
@@ -476,7 +477,8 @@ export class Review implements vscode.Disposable {
     const revs = [head, base, forge].filter((rev): rev is string => !!rev);
     const found = await local.changes(this.repo, revs);
     this.edits = found[0];
-    this.files = base ? local.merge(this.reviewed, this.edits, found[1]) : this.reviewed;
+    // The stored diff has another base than the rewritten branch, so none of it can be kept.
+    this.files = !base ? this.reviewed : this.live.rewritten ? found[1] : local.merge(this.reviewed, this.edits, found[1]);
     // With a head this checkout does not have, the threads' lines cannot be followed.
     this.headEdits = forge ? found[found.length - 1] : pushed && pushed !== this.commit ? undefined : this.edits;
     // Edits that were pushed meanwhile are GitHub's, not local ones.
@@ -494,7 +496,8 @@ export class Review implements vscode.Disposable {
       // Commits made on top of the reviewed one, but not some later branch that contains it.
       const same = this.target?.local || this.live?.ref === ref || worktrees.isTemporary(this.repo)
         || (ref !== "HEAD" && ref === this.headBranch());
-      if (!same || !(await gitx.isAncestor(this.repo, this.commit, "HEAD"))) return undefined;
+      if (!same) return undefined;
+      if (!(await gitx.isAncestor(this.repo, this.commit, "HEAD"))) return this.findRewritten(head, ref);
     }
     const key = [this.repo, this.commit, this.diffVersion].join("\0");
     if (this.trees?.key !== key) {
@@ -505,9 +508,70 @@ export class Review implements vscode.Disposable {
     return this.trees.trees && { ref, trees: this.trees.trees };
   }
 
+  // The PR was rebased or amended since the review. Only once its new head is here too: before
+  // that, a checkout without the reviewed commit could as well be an outdated one.
+  private async findRewritten(head: string, ref: string): Promise<Review["live"]> {
+    const pushed = this.target?.local ? undefined : this.prHead();
+    if (!pushed || pushed === this.commit || !(await gitx.isAncestor(this.repo, pushed, "HEAD"))) return undefined;
+    const key = [this.repo, this.commit, "rewritten", head].join("\0");
+    if (this.trees?.key !== key) {
+      const base = await this.mergeBase();
+      if (!base) log(`local changes: no merge base of ${head.slice(0, 7)} with the PRs base branch`);
+      this.trees = { key, trees: base ? { head: this.commit, base } : undefined };
+    }
+    return this.trees.trees && { ref, trees: this.trees.trees, rewritten: true };
+  }
+
+  // Where HEAD left the PR's base branch. A stacked PR moves on to the default branch once the one
+  // below it is merged, which the stored base does not know; the later of the two is the base.
+  private async mergeBase(): Promise<string | undefined> {
+    const remote = this.target && await gitx.remoteFor(this.repo, this.target.slug);
+    if (!remote) return undefined;
+    const branch = this.prField("baseRefName");
+    let found: string | undefined;
+    for (const name of [branch, "HEAD"].filter(Boolean)) {
+      const base = (await gitx.git(this.repo, ["merge-base", "HEAD", `refs/remotes/${remote}/${name}`]).catch(() => "")).trim();
+      if (base && (!found || await gitx.isAncestor(this.repo, found, base))) found = base;
+    }
+    return found;
+  }
+
+  // Undo everything a diff shows of a file: the PR's changes to it, or only the local ones.
+  async revertFile(filePath: string, onlyLocal: boolean): Promise<void> {
+    const from = onlyLocal ? this.localChanges?.from : this.live?.trees.base;
+    const file = (onlyLocal ? this.localChanges?.files : this.files)?.find((item) => item.path === filePath);
+    if (!from || !file) {
+      throw new Error(`${filePath} cannot be reverted: ${this.repo} is not on the reviewed branch`);
+    }
+    const paths = [...new Set([file.old, file.path])];
+    const target = (name: string) => vscode.Uri.file(path.join(this.repo, name));
+    if (vscode.workspace.textDocuments.some((document) => document.isDirty && paths.some((name) => document.uri.toString() === target(name).toString()))) {
+      throw new Error(`${filePath} has unsaved changes; save it first`);
+    }
+    const answer = await vscode.window.showWarningMessage(
+      onlyLocal ? `Discard your local changes to ${filePath}?` : `Revert every change to ${filePath}?`,
+      { modal: true, detail: onlyLocal ? "The file goes back to what the review or the PR has. Uncommitted changes to it are lost."
+        : "The file goes back to what it was before the PR, in your checkout only. Uncommitted changes to it are lost." },
+      "Revert");
+    if (answer !== "Revert") return;
+    for (const name of paths) {
+      const listed = (await gitx.git(this.repo, ["--literal-pathspecs", "ls-tree", "--name-only", "-z", "--full-tree", from, "--", name])).length > 0;
+      if (listed) {
+        await gitx.git(this.repo, ["--literal-pathspecs", "restore", `--source=${from}`, "--worktree", "--", name]);
+      } else if (!listed && fs.existsSync(target(name).fsPath)) {
+        await vscode.workspace.fs.delete(target(name), { useTrash: true });
+      }
+    }
+    await this.sync(false);
+  }
+
   private headBranch(): string {
+    return this.prField("headRefName");
+  }
+
+  private prField(name: string): string {
     try {
-      return JSON.parse(fs.readFileSync(path.join(this.backend.dir, "pr.json"), "utf-8")).headRefName || "";
+      return JSON.parse(fs.readFileSync(path.join(this.backend.dir, "pr.json"), "utf-8"))[name] || "";
     } catch {
       // A local review has no pr.json.
       return "";
@@ -611,9 +675,14 @@ export class Review implements vscode.Disposable {
     return this.files.find((file) => file.path === filePath);
   }
 
+  // Whether the right side of the review's diffs is the checkout's files, and so can be edited.
+  get checkedOut(): boolean {
+    return this.workingTree || this.onBranch || !!this.live;
+  }
+
   rightUri(filePath: string): vscode.Uri {
     const file = this.file(filePath);
-    if ((this.workingTree || this.onBranch || this.live) && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
+    if (this.checkedOut && file?.status !== "deleted") return vscode.Uri.file(path.join(this.repo, filePath));
     return this.virtual(filePath, "new", "pr");
   }
 
@@ -704,7 +773,7 @@ export class Review implements vscode.Disposable {
   });
 
   // The objects a link names may be older heads; fetch them once when they are missing.
-  private async ensure(...shas: string[]): Promise<string[]> {
+  async ensure(...shas: string[]): Promise<string[]> {
     const full: string[] = [];
     for (const sha of shas) {
       if (!(await gitx.hasCommit(this.repo, sha)) && this.target && !this.target.local) {

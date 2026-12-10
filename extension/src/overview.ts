@@ -146,7 +146,7 @@ export class Overview implements vscode.Disposable {
     ].filter(Boolean);
     parts.push(`<div class="meta">${meta.join(" &middot; ")}</div>`);
     const session = review.sessionId();
-    const where = review.workingTree ? " (checked out at the head)"
+    const where = review.checkedOut ? " (checked out)"
       : ` (read from git at the head, so no go-to-definition; ${link("review.worktree", [], "check out the head in a worktree")})`;
     parts.push(`<p class="meta">Code from <code>${escape(review.repo)}</code>${where}. ${link("review.chooseRepo", [], "Change checkout")}<br>
       Questions go to ${session ? `opencode session <code>${escape(session)}</code>` : "a listener"}${review.chat.listening ? ", which is listening" : ""}.
