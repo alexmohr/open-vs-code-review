@@ -2,6 +2,8 @@
 
 Review GitHub and GitLab pull requests with an AI agent, then read, refine and post the review in VS Code.
 
+**[See it in action](https://alexmohr.github.io/open-vs-code-review/)**: screenshots of what it does.
+
 The agent (opencode, or any harness that runs agent skills) reviews a PR with the `review` skill:
 research in narrow subagents, every finding verified by a read-only `review-verifier`, the result
 an editable `comments.md` and, for a PR you have reviewed before, a report on whether your threads
@@ -28,7 +30,8 @@ the PR head:
 - the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
-  cursor and jumps to the next unseen one, Ctrl+Alt+N jumps); a hunk opens in the diff of its
+  cursor and jumps to the next unseen one, Ctrl+Alt+N jumps). The buttons are above each hunk,
+  also below a long one, and in the status bar for the hunk in view; a hunk opens in the diff of its
   whole file, or in the multi-file diff with `review.hunkView` set to `all`;
 - the sidebar follows the cursor: it selects the file and hunk you are at in the editor;
 - F4 in a diff opens the file on its own at the cursor's line, also from the left side ("Go to
@@ -68,6 +71,7 @@ Nothing is submitted for you: posting creates a pending GitHub review that you s
 | `skills/review/` | The agent skill: `SKILL.md` and its Python scripts. The only copy of the scripts. |
 | `agents/opencode/`, `agents/claude/` | The `review-verifier` subagent the skill uses, per harness. |
 | `extension/` | The VS Code extension. Packaging bundles the skill's scripts into it. |
+| `docs/` | The [website](https://alexmohr.github.io/open-vs-code-review/), served by GitHub Pages. |
 
 ## Install
 
