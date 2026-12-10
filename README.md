@@ -30,9 +30,10 @@ the PR head:
 - the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
-  cursor and jumps to the next unseen one, Ctrl+Alt+N jumps). The buttons are above each hunk,
-  also below a long one, and in the status bar for the hunk in view; a hunk opens in the diff of its
-  whole file, or in the multi-file diff with `review.hunkView` set to `all`;
+  cursor and jumps to the next unseen one, F7 or Ctrl+Alt+N jumps). The buttons are above each hunk,
+  also below a long one, and for the hunk in view in the editor's title and the status bar; a hunk
+  opens in the diff of its whole file, or in the multi-file diff with `review.hunkView` set to
+  `all`;
 - the sidebar follows the cursor: it selects the file and hunk you are at in the editor;
 - F4 in a diff opens the file on its own at the cursor's line, also from the left side ("Go to
   Source Line" in the context menu);
