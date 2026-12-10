@@ -1,6 +1,6 @@
 # Open VS Code Review
 
-Review GitHub pull requests and GitLab merge requests with an AI agent, then read, refine and post the review in VS Code.
+Review GitHub and GitLab pull requests with an AI agent, then read, refine and post the review in VS Code.
 
 The agent (opencode, or any harness that runs agent skills) reviews a PR with the `review` skill:
 research in narrow subagents, every finding verified by a read-only `review-verifier`, the result
@@ -35,17 +35,24 @@ the PR head:
 - your own edits in the review's checkout, shown on save as if they were committed: their hunks join
   the changed files, unseen until you mark them, "Local changes" lists them apart, and comments stay
   on their lines. Nothing is staged or committed for you, and a comment on an edited line can only go to the agent;
+- the right side of the diff is your file while the review's branch is checked out, also after the
+  PR was rebased and pushed: edit it there, undo a change with the arrow between the two sides, or a
+  whole file with "Revert File..." in the sidebar's context menu;
+- "Move Review to the PRs New Head", on "Since your review", after the PR's branch changed: no
+  agent reviews again, the diff is the current one and your drafts and questions follow their
+  lines. A draft whose lines changed or left the diff is unstaged and named, for you to read
+  again; the agent's summary and thread verdicts stay as they were;
 - the standards a comment cites, collapsed under it, with their formulas rendered and a link to
   the clause in the standard's own file;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote
   the review (`review.openTerminal` also opens that session in a terminal when none shows it);
-- your own PR's review threads ("Work on My PR's Review Threads..."): discuss a thread with the
+- your own PR's review threads ("Work on My PR Review Threads..."): discuss a thread with the
   agent, then "Fix with Agent", which fixes it in your checkout of the PR branch, uncommitted
   ("Fix with Agent and Commit" in the context menu commits it; it never pushes), answers in the
   thread with a summary and drafts a reply you post with one click;
 - on a branch with an open, reviewed PR, its review threads on your files without being asked
   (setting `review.autoOpen`), with the reviewers' avatars;
-- "Open This Branch's PR" opens the checked-out branch's PR on your checkout, without
+- "Open PR for This Branch" opens the checked-out branch's PR on your checkout, without
   picking it from the list or making a temporary checkout;
 - links to the PR open in VS Code instead of the browser;
 - the temporary checkout is removed when the window closes, or on "Clean Up", unless it has
@@ -63,7 +70,7 @@ Nothing is submitted for you: posting creates a pending GitHub review that you s
 
 ## Install
 
-Requirements: VS Code 1.95+, Node.js 20+, Python 3.10+, git and an authenticated `gh` CLI, for GitLab merge requests an authenticated `glab` CLI
+Requirements: VS Code 1.95+, Node.js 20+, Python 3.10+, git and an authenticated `gh` CLI, for GitLab PRs an authenticated `glab` CLI
 (`glab auth login --hostname <host>`). On GitLab the review is posted as draft notes, and files
 marked viewed stay on your machine.
 For the agent connection, [opencode](https://opencode.ai) with its background server.
@@ -105,7 +112,7 @@ merging.
 
 Then ask the agent to review a PR ("review PR 123"). When the review is ready, it opens in VS Code.
 
-Or start in VS Code: "Review: Open a PR or MR..." lists the open PRs or MRs of the window's
+Or start in VS Code: "Review: Open a PR..." lists the open PRs of the window's
 repository and takes the URL of any other. It opens the diff and threads for your own comments;
 "Review with Agent" then has an opencode session review it (with `review.agent` set to `listener`,
 it copies the request for you to paste into your agent).
