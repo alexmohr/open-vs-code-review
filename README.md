@@ -22,8 +22,9 @@ the PR head:
   seconds, or you open it from the sidebar;
 - your questions on lines of the diff, listed under "Questions to the agent" in the sidebar, the
   latest first; a click opens the thread at its lines, also after a window reload. Dismiss one with
-  its "x", or several selected ones from the context menu: it leaves the sidebar and the diff, stays
-  in the overview, and comes back when you ask about the same lines again;
+  the "x" on its thread or its row, or several selected ones from the context menu: it leaves the
+  sidebar and the diff, stays in the overview, and comes back when you ask about the same lines
+  again;
 - the same thread actions on the sidebar's thread rows as in the Comments panel;
 - hunks marked seen, per PR, so you can continue an interrupted review or re-review only what
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
