@@ -399,6 +399,11 @@
         "category": "Review"
       },
       {
+        "command": "review.goToSource",
+        "title": "Go to Source Line",
+        "category": "Review"
+      },
+      {
         "command": "review.toggleHunkAtLine",
         "title": "Toggle Hunk Seen",
         "category": "Review"
@@ -1242,6 +1247,11 @@
       ],
       "editor/context": [
         {
+          "command": "review.goToSource",
+          "when": "isInDiffEditor",
+          "group": "navigation@0"
+        },
+        {
           "command": "review.toggleHunkAtLine",
           "when": "review.open",
           "group": "review@1"
@@ -1475,6 +1485,11 @@
       ]
     },
     "keybindings": [
+      {
+        "command": "review.goToSource",
+        "key": "f4",
+        "when": "isInDiffEditor && editorTextFocus && !commentEditorFocused"
+      },
       {
         "command": "review.markHunkAndNext",
         "key": "ctrl+alt+enter",

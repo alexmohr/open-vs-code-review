@@ -249,6 +249,13 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!uri || !line) throw new Error("no line chosen");
       current().toggleAt(uri, line);
     })),
+    vscode.commands.registerCommand("review.goToSource", guard(async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) throw new Error("no editor open");
+      const moved = review?.sourceLine(editor.document.uri, editor.selection.active.line + 1);
+      const selection = moved ? new vscode.Range(moved.line - 1, 0, moved.line - 1, 0) : editor.selection;
+      await vscode.window.showTextDocument(moved?.uri ?? editor.document.uri, { selection, preview: false });
+    })),
     vscode.commands.registerCommand("review.openHunk", guard((key: string) => current().openHunkByKey(key))),
     vscode.commands.registerCommand("review.nextUnseenHunk", guard((kind?: "pr" | "delta", key?: string) =>
       (typeof key === "string" ? current().nextUnseen(kind, false, key) : current().nextUnseen()))),
