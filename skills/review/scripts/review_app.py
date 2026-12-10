@@ -2,9 +2,15 @@
 
 Usage: python3 -I review_app.py <review dir> [--no-open]
        python3 -I review_app.py --pr <[host/]owner/repo#N | host/group/project!N> <dir>
+       python3 -I review_app.py --move <review dir> <clone>
        python3 -I review_app.py --stop <review dir>
        python3 -I review_app.py --wait <review dir> [--timeout <seconds>] [--once]
        python3 -I review_app.py --answer <review dir> [<question number>] < answer.md
+
+--move puts a PR's review on the PR's current head without reviewing again: the diff is fetched
+anew and every comment follows its lines, through the changes between the two heads in <clone>,
+which must have both. A comment whose lines changed is unstaged, so the user reads it again. The
+verdicts in threads.md and summary.md stay as they were written.
 
 It serves on 127.0.0.1 with a random port and token, and only reads and writes comments.md and
 threads.md in the review directory. For a PR it reads the commits, their diffs, the conversation
@@ -996,29 +1002,184 @@ def serve(directory, opening):
 PR_FIELDS = "title,body,author,url,headRefOid,headRefName,baseRefName,files,additions,deletions"
 
 
-def prepare(directory, target):
-    """A folder for a PR without a review, for its author working on the reviewers' threads: the
-    PR's diff and facts at its head and a comments.md with no comments. Run again, it moves to the
-    new head, unless comments were drafted in it."""
+def pr_facts(target):
+    """The PR's facts as JSON text, and its diff."""
     match = br.find_target(f"target: {target}")
     if not match:
         sys.exit(f"the PR must be {br.TARGET_FORM}")
+    if match.gitlab:
+        facts, diff, _ = gl.facts(match)
+        return json.dumps(facts), diff
     host, repo, number = match.groups()
-    command = ["gh", "pr"]
-    where = ["-R", f"{host}/{repo}" if host else repo]
 
     def gh(*args):
-        result = subprocess.run(command + list(args) + where, capture_output=True, text=True, timeout=120)
+        command = ["gh", "pr", *args, "-R", f"{host}/{repo}" if host else repo]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120)
         if result.returncode != 0:
             sys.exit(result.stderr.strip() or result.stdout.strip())
         return result.stdout
 
-    if match.gitlab:
-        facts, diff, _ = gl.facts(match)
-        info = json.dumps(facts)
-    else:
-        info = gh("view", number, "--json", PR_FIELDS)
-        diff = None
+    return gh("view", number, "--json", PR_FIELDS), gh("diff", number)
+
+
+class Moves:
+    """Where the lines of one commit's files are in another commit."""
+
+    def __init__(self, repo, old, new):
+        self.repo = repo
+        # The user's own git settings must not change the output.
+        diff = self.git("-c", "core.quotePath=false", "-c", "diff.interHunkContext=0", "diff", "--no-color",
+                        "--no-ext-diff", "--no-textconv", "-M", "-U0", "--src-prefix=a/", "--dst-prefix=b/",
+                        old, new, "--")
+        # By old path: the new path, None for a deleted file, and the hunks.
+        self.files = {}
+        path, removed, added = None, 0, 0
+        for line in diff.split("\n"):
+            if removed > 0 or added > 0:
+                removed -= line.startswith("-")
+                added -= line.startswith("+")
+            elif names := re.match(r"diff --git a/(.*) b/\1$", line):
+                path = names.group(1)
+                self.files[path] = [path, []]
+            elif line.startswith("rename from "):
+                path = line[len("rename from "):]
+            elif line.startswith("rename to "):
+                self.files[path] = [line[len("rename to "):], []]
+            elif line == "+++ /dev/null":
+                self.files[path][0] = None
+            elif header := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+                hunk = tuple(int(n) if n else 1 for n in header.groups())
+                self.files[path][1].append(hunk)
+                removed, added = hunk[1], hunk[3]
+
+    def git(self, *args):
+        result = subprocess.run(["git", "-C", self.repo, *args], capture_output=True, timeout=120)
+        if result.returncode != 0:
+            raise ValueError(result.stderr.decode(errors="replace").strip())
+        return result.stdout.decode("utf-8", errors="replace")
+
+    def find(self, path, start, end):
+        """The path and lines now, and whether these lines were changed. The path is None for a
+        deleted file."""
+        if path not in self.files:
+            return path, start, end, False
+        now, hunks = self.files[path]
+        changed = now is None
+
+        def line(number):
+            shift = 0
+            for old, removed, new, added in hunks:
+                if removed and old <= number < old + removed:
+                    return max(1, new + min(number - old, max(added - 1, 0)))
+                # Without removed lines, the added ones come after line `old`.
+                if number >= old + max(removed, 1):
+                    shift += added - removed
+            return number + shift
+
+        for old, removed, _, _ in hunks:
+            changed |= (old <= end and old + removed > start) if removed else start <= old < end
+        first = line(start)
+        return now, first, max(first, line(end)), changed
+
+
+def move_comments(src, moves, diff, old, new):
+    """comments.md on the new head, and the numbers of the comments to read again."""
+    head, parts = sections(src, r"^## ")
+    target, files, again = br.find_target(src), br.parse_diff(diff), []
+    target.positions = gl.positions(diff)
+    out = []
+    for section in parts:
+        heading = br.HEADING.match(section)
+        if not heading:
+            out.append(section)
+            continue
+        start, end = int(heading.group(2)), int(heading.group(3) or heading.group(2))
+        path, start, end, changed = moves.find(heading.group(1), start, end)
+        hunks = files.get(path, [])
+        if changed or not br.in_one_hunk(hunks, start, end):
+            number = NUMBER.match(section)
+            if not br.POSTED.search(section):
+                again.append(number.group(1) if number else f"{heading.group(1)}:{start}")
+                section = br.mark_staged(section, "", False)
+        if path is None:
+            # Nowhere to go: it stays where it was, to be read and deleted or moved by hand.
+            out.append(section)
+            continue
+        where = f"{path}:{start}" if start == end else f"{path}:{start}-{end}"
+        title = heading.group(0).rstrip().replace(heading.group(0).split()[-1], where)
+        rest = br.CONTEXT.sub("", section[heading.end():])
+        block = ""
+        if br.in_one_hunk(hunks, start, end):
+            rows = br.merge(br.split_lines(moves.git("show", f"{new}:{path}").encode()), hunks)
+            crumbs, window = br.compact(rows, start, end)
+            quotes = br.citations(title, section)
+            block = br.context_block(target, new, window, path, start, end, quotes,
+                                     crumbs=[rows[c] for c in crumbs]) + "\n\n"
+        out.append(f"{title}\n\n{block}{rest.lstrip(chr(10))}")
+    head = re.sub(rf"^(commit:\s*){re.escape(old)}", rf"\g<1>{new}", head, count=1, flags=re.M)
+    text = head + "".join(out)
+    if br.SUMMARY.search(text) and br.HEADING.search(text):
+        table = br.summary(text, target, new)
+        text = br.SUMMARY.sub(lambda _: "\n\n" + table + "\n\n", text, count=1)
+    return text, again
+
+
+def move_chat(path, moves):
+    """The questions on lines of the diff, which are kept by those lines."""
+    if not os.path.isfile(path):
+        return
+    with open(path, "r+", encoding="utf-8") as chat:
+        fcntl.flock(chat, fcntl.LOCK_EX)
+        records = [json.loads(line) for line in chat if line.strip()]
+        # These name the lines of a local edit, which neither head has.
+        edited = {r.get("about") for r in records if str(r.get("text") or "").endswith(", not in pr.diff._")}
+        for record in records:
+            about = str(record.get("about") or "")
+            if not about.startswith("L:") or about in edited:
+                continue
+            _, file, lines = about.split(":", 2)
+            start, _, end = lines.partition("-")
+            file, start, end, _ = moves.find(file, int(start), int(end or start))
+            if file is not None:
+                record["about"] = f"L:{file}:{start}" + (f"-{end}" if end != start else "")
+        chat.seek(0)
+        chat.truncate()
+        chat.write("".join(json.dumps(r) + "\n" for r in records))
+
+
+def move(directory, clone):
+    comments = os.path.join(directory, "comments.md")
+    src = read(comments)
+    target, old = front(src or "")
+    if not src or target.startswith("local:") or not br.find_target(src):
+        raise ValueError("only a PRs review can be moved to its new head")
+    chat = Chat(directory).state()
+    if chat["answering"] or chat["queued"]:
+        raise ValueError("the agent still has a question to answer; move the review after that")
+    info, diff = pr_facts(target)
+    new = json.loads(info)["headRefOid"]
+    if new == old:
+        print(json.dumps({"commit": new, "again": []}))
+        return
+    moves = Moves(clone, old, new)
+    # Nothing is written before everything worked; comments.md names the commit, so it goes last.
+    text, again = move_comments(read(comments), moves, diff, old, new)
+    write(os.path.join(directory, "pr.json"), info)
+    write(os.path.join(directory, "pr.diff"), diff)
+    lines = os.path.join(directory, "lines.txt")
+    if os.path.isfile(lines):
+        write(lines, "".join(f"{path}:{number}: {code}\n" for path, hunks in br.parse_diff(diff).items()
+                             for _, rows in hunks for sign, number, code in rows if sign == "+"))
+    move_chat(os.path.join(directory, CHAT), moves)
+    write(comments, text)
+    print(json.dumps({"commit": new, "again": again}))
+
+
+def prepare(directory, target):
+    """A folder for a PR without a review, for its author working on the reviewers' threads: the
+    PR's diff and facts at its head and a comments.md with no comments. Run again, it moves to the
+    new head, unless comments were drafted in it."""
+    info, diff = pr_facts(target)
     head = json.loads(info)["headRefOid"]
     os.makedirs(directory, exist_ok=True)
     comments = os.path.join(directory, "comments.md")
@@ -1027,7 +1188,7 @@ def prepare(directory, target):
         print(f"{directory} has drafted comments; left at its commit", file=sys.stderr)
     else:
         write(os.path.join(directory, "pr.json"), info)
-        write(os.path.join(directory, "pr.diff"), gh("diff", number) if diff is None else diff)
+        write(os.path.join(directory, "pr.diff"), diff)
         write(comments, f"---\ntarget: {target}\ncommit: {head}\n---\n")
     print(directory)
 
@@ -1040,6 +1201,13 @@ def main():
         try:
             return prepare(os.path.abspath(argv[2]), argv[1])
         except ValueError as error:
+            sys.exit(str(error))
+    if argv[:1] == ["--move"]:
+        if len(argv) != 3 or not os.path.isdir(argv[1]):
+            sys.exit(__doc__)
+        try:
+            return move(os.path.abspath(argv[1]), argv[2])
+        except (ValueError, OSError) as error:
             sys.exit(str(error))
     if "--timeout" in argv:
         at = argv.index("--timeout")
