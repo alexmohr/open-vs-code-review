@@ -109,8 +109,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   }));
 
-  // A lens scrolls away with its line and moving it would shift the text, so the status bar keeps
-  // the buttons of the hunk in view.
+  // A lens scrolls away with its line and moving it would shift the text, so the editor's title
+  // and the status bar keep the buttons of the hunk in view.
   const hunkMark = vscode.window.createStatusBarItem("review.hunkMark", vscode.StatusBarAlignment.Left, 48);
   hunkMark.name = "Review: Mark Hunk";
   const hunkNext = vscode.window.createStatusBarItem("review.hunkNext", vscode.StatusBarAlignment.Left, 47);
@@ -120,16 +120,38 @@ export function activate(context: vscode.ExtensionContext): void {
     clearTimeout(hunkTimer);
     hunkTimer = setTimeout(updateHunk, 100);
   }
+  // Also with the focus on the left of a diff, whose right side then names the hunks.
+  function hunkHere(): { kind: "pr" | "delta"; span: Span } | undefined {
+    const r = review;
+    if (!r) return undefined;
+    const active = vscode.window.activeTextEditor;
+    const filePath = active && r.pathOf(active.document.uri);
+    const others = !active ? vscode.window.visibleTextEditors : r.placeAt(active.document.uri, 1)
+      ? vscode.window.visibleTextEditors.filter((editor) => r.pathOf(editor.document.uri) === filePath) : [];
+    for (const editor of active ? [active, ...others] : others) {
+      const shown = r.spansFor(editor.document.uri);
+      const span = shown && hunkInView(shown.spans, editor.visibleRanges);
+      if (shown && span) return { kind: shown.kind, span };
+    }
+    return undefined;
+  }
+  let hunkState = "";
+  function setHunkState(state: string): void {
+    if (state === hunkState) return;
+    hunkState = state;
+    void vscode.commands.executeCommand("setContext", "review.hunkInView", state);
+  }
   function updateHunk(): void {
-    const editor = vscode.window.activeTextEditor;
-    const shown = editor && review?.spansFor(editor.document.uri);
-    const span = shown && hunkInView(shown.spans, editor.visibleRanges);
+    const shown = hunkHere();
+    const span = shown?.span;
     if (!review || !shown || !span) {
+      setHunkState("");
       hunkMark.hide();
       hunkNext.hide();
       return;
     }
     const seen = review.seen.has(span.key);
+    setHunkState(!seen ? "unseen" : review.unseen(shown.kind) ? "seen" : "done");
     const where = span.end > span.start ? `lines ${span.start}-${span.end}` : `line ${span.start}`;
     hunkMark.text = `${seen ? "$(check) seen" : "$(eye) mark seen"} (+${span.added} -${span.removed})`;
     hunkMark.tooltip = `Mark the hunk in view (${where}) ${seen ? "unseen" : "seen"}`;
@@ -148,10 +170,14 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   context.subscriptions.push(hunkMark, hunkNext, { dispose: () => clearTimeout(hunkTimer) },
     vscode.window.onDidChangeActiveTextEditor(updateHunkSoon),
-    vscode.window.onDidChangeTextEditorVisibleRanges((event) => {
-      if (event.textEditor === vscode.window.activeTextEditor) updateHunkSoon();
-    }),
+    vscode.window.onDidChangeTextEditorVisibleRanges(updateHunkSoon),
+    vscode.window.onDidChangeVisibleTextEditors(updateHunkSoon),
     lenses.event(updateHunkSoon));
+
+  function markInView(seen: boolean): void {
+    const here = hunkHere();
+    if (here) current().markSeen([here.span.key], seen);
+  }
 
   function markFile(filePath: string, seen: boolean): void {
     const r = current();
@@ -318,8 +344,25 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.overview", guard(() => { current(); return overview.show(); })),
     vscode.commands.registerCommand("review.allChanges", guard(() => current().openAll())),
     vscode.commands.registerCommand("review.markHunk", guard((key: string, seen: boolean) => current().markSeen([key], seen))),
-    vscode.commands.registerCommand("review.markHunkAndNext", guard((key?: string, kind?: "pr" | "delta") =>
-      current().nextUnseen(kind, true, typeof key === "string" ? key : undefined))),
+    vscode.commands.registerCommand("review.markHunkAndNext", guard((key?: string, kind?: "pr" | "delta") => {
+      // From the keyboard after scrolling away from the cursor: the hunk being read, not the cursor's.
+      const editor = vscode.window.activeTextEditor;
+      const atCursor = editor && review?.spansFor(editor.document.uri)
+        && editor.visibleRanges.some((range) => range.start.line <= editor.selection.active.line && editor.selection.active.line <= range.end.line);
+      const here = key === undefined && !atCursor ? hunkHere() : undefined;
+      if (here) return current().nextUnseen(here.kind, true, here.span.key);
+      return current().nextUnseen(kind, true, typeof key === "string" ? key : undefined);
+    })),
+    vscode.commands.registerCommand("review.markHunkInView", guard(() => markInView(true))),
+    vscode.commands.registerCommand("review.unmarkHunkInView", guard(() => markInView(false))),
+    vscode.commands.registerCommand("review.markHunkInViewAndNext", guard(() => {
+      const here = hunkHere();
+      return current().nextUnseen(here?.kind, !!here, here?.span.key);
+    })),
+    vscode.commands.registerCommand("review.nextUnseenFromView", guard(() => {
+      const here = hunkHere();
+      return current().nextUnseen(here?.kind, false, here?.span.key);
+    })),
     vscode.commands.registerCommand("review.toggleHunkAtLine", guard((arg?: { lineNumber: number; uri: vscode.Uri }) => {
       const editor = vscode.window.activeTextEditor;
       const uri = arg?.uri ?? editor?.document.uri;

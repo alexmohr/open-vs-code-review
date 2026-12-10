@@ -424,6 +424,26 @@
         "category": "Review"
       },
       {
+        "command": "review.markHunkInView",
+        "title": "Mark Seen",
+        "category": "Review"
+      },
+      {
+        "command": "review.markHunkInViewAndNext",
+        "title": "Seen, Next Unseen",
+        "category": "Review"
+      },
+      {
+        "command": "review.unmarkHunkInView",
+        "title": "Mark Unseen",
+        "category": "Review"
+      },
+      {
+        "command": "review.nextUnseenFromView",
+        "title": "Next Unseen",
+        "category": "Review"
+      },
+      {
         "command": "review.askSelection",
         "title": "Ask Agent About Selected Lines",
         "category": "Review"
@@ -555,6 +575,28 @@
       }
     ],
     "menus": {
+      "editor/title": [
+        {
+          "command": "review.markHunkInView",
+          "when": "review.hunkInView == unseen",
+          "group": "navigation@-9"
+        },
+        {
+          "command": "review.markHunkInViewAndNext",
+          "when": "review.hunkInView == unseen",
+          "group": "navigation@-8"
+        },
+        {
+          "command": "review.unmarkHunkInView",
+          "when": "review.hunkInView =~ /^(seen|done)$/",
+          "group": "navigation@-9"
+        },
+        {
+          "command": "review.nextUnseenFromView",
+          "when": "review.hunkInView == seen",
+          "group": "navigation@-8"
+        }
+      ],
       "view/title": [
         {
           "command": "review.overview",
@@ -856,6 +898,22 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "review.markHunkInView",
+          "when": "review.hunkInView == unseen"
+        },
+        {
+          "command": "review.markHunkInViewAndNext",
+          "when": "review.hunkInView == unseen"
+        },
+        {
+          "command": "review.unmarkHunkInView",
+          "when": "review.hunkInView =~ /^(seen|done)$/"
+        },
+        {
+          "command": "review.nextUnseenFromView",
+          "when": "review.hunkInView == seen"
+        },
         {
           "command": "review.reviewWithAgent",
           "when": "review.open && review.canPost"
