@@ -383,6 +383,12 @@
         "category": "Review"
       },
       {
+        "command": "review.dismissQuestion",
+        "title": "Dismiss Question",
+        "category": "Review",
+        "icon": "$(close)"
+      },
+      {
         "command": "review.markHunk",
         "title": "Mark Hunk",
         "category": "Review"
@@ -879,6 +885,10 @@
           "when": "false"
         },
         {
+          "command": "review.dismissQuestion",
+          "when": "false"
+        },
+        {
           "command": "review.postNow",
           "when": "false"
         },
@@ -1032,6 +1042,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "review.dismissQuestion",
+          "when": "view == review.tree && viewItem == question",
+          "group": "inline"
+        },
+        {
+          "command": "review.dismissQuestion",
+          "when": "view == review.tree && viewItem == question",
+          "group": "9_delete@1"
+        },
         {
           "command": "review.openDelta",
           "when": "view == review.tree && viewItem == changedSinceViewed",

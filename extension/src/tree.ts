@@ -245,6 +245,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         const last = asked[asked.length - 1];
         const item = new vscode.TreeItem((asked[0]?.text || "").split("\n")[0].slice(0, 80) || node.key);
         item.id = `question:${node.key}`;
+        item.contextValue = "question";
         const at = question ? `${path.basename(question.path)}:${question.start}${question.end > question.start ? `-${question.end}` : ""}` : "";
         const status = last?.status === "queued" ? "queued, " : last?.status === "working" ? "agent working, " : "";
         item.description = `${status}${at}${asked.length > 1 ? `, ${asked.length} questions` : ""}`;

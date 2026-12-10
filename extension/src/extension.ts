@@ -148,6 +148,13 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   }
 
+  function onQuestions(run: (keys: string[]) => unknown) {
+    return guard((target?: { kind: string; key: string }, selected?: unknown) => {
+      const nodes = Array.isArray(selected) && selected.length > 1 ? selected as { kind: string; key: string }[] : target ? [target] : [];
+      return run(nodes.filter((node) => node.kind === "question").map((node) => node.key));
+    });
+  }
+
   function updateStatus(): void {
     if (!review) {
       status.hide();
@@ -355,6 +362,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.openOnGitHub", onOne((target: ThreadTarget) =>
       vscode.env.openExternal(vscode.Uri.parse(current().link(target))))),
     vscode.commands.registerCommand("review.postAnswer", onNote(/^answer$/, (note) => current().postAnswer(note))),
+    vscode.commands.registerCommand("review.dismissQuestion", onQuestions((keys) => current().dismissQuestions(keys))),
     vscode.commands.registerCommand("review.deleteComment", onDrafts((numbers) => current().deleteDrafts(numbers))),
   );
   // A command has one title, so each button naming its shortcut has a twin with the macOS glyphs.
