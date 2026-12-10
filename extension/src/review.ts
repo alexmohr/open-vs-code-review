@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import {
-  Backend, ChatState, DiffFile, DraftComment, GhThread, GitHubState, State, ThreadDraft,
+  Backend, ChatMessage, ChatState, DiffFile, DraftComment, GhThread, GitHubState, State, ThreadDraft,
 } from "./backend";
 import * as gitx from "./git";
 import { forComment } from "./code";
@@ -103,6 +103,11 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const READ_AFTER_MS = 3000;
 const AGENT_REPLIED = badge("AGENT REPLIED", "#8957e5");
 
+// The talk with the agent about lines of the diff, under its L: key.
+export interface LineQuestion {
+  key: string; path: string; start: number; end: number; messages: ChatMessage[];
+}
+
 interface Desired {
   uri: vscode.Uri;
   range: vscode.Range;
@@ -127,6 +132,8 @@ function markdown(text: string): vscode.MarkdownString {
   out.supportHtml = false;
   return out;
 }
+
+const EDITED_LINES = ", not in pr.diff._";
 
 function lines(location: string): { path: string; start: number; end: number } | undefined {
   const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(location.trim());
@@ -171,6 +178,7 @@ export class Review implements vscode.Disposable {
   private readonly controller: vscode.CommentController;
   private readonly threads = new Map<string, vscode.CommentThread>();
   private readonly signatures = new Map<string, string>();
+  private questions: LineQuestion[] = [];
   private readonly commits = new Map<string, DiffFile[]>();
   private readonly disposables: vscode.Disposable[] = [];
   private timer?: NodeJS.Timeout;
@@ -1053,6 +1061,11 @@ export class Review implements vscode.Disposable {
 
   async revealThread(key: string): Promise<void> {
     this.markRead(this.answers.get(`agent:${key}`), this.answers.get(key));
+    const question = this.questions.find((item) => item.key === key);
+    if (question && !this.threads.has(key)) {
+      this.markRead(this.unreadAnswer([key]));
+      throw new Error(`${question.path} is no longer in the diff; the overview has the question and its answer`);
+    }
     const posted = /^c\d+$/.test(key) ? this.posted.get(key.slice(1)) : undefined;
     const thread = this.threads.get(posted ? `gh:${posted.url}` : key);
     if (!thread) return;
@@ -1168,6 +1181,24 @@ export class Review implements vscode.Disposable {
     }
   }
 
+  // Questions on lines that no GitHub thread shows as part of its own talk, the latest first.
+  lineQuestions(): LineQuestion[] {
+    return this.questions;
+  }
+
+  private readQuestions(elsewhere: Set<string>): LineQuestion[] {
+    const found = new Map<string, LineQuestion>();
+    for (const message of this.chat.messages) {
+      const at = message.about.startsWith("L:") && !elsewhere.has(message.about) ? lines(message.about.slice(2)) : undefined;
+      if (!at) continue;
+      const question = found.get(message.about);
+      if (question) question.messages.push(message);
+      else found.set(message.about, { key: message.about, ...at, messages: [message] });
+    }
+    const last = (question: LineQuestion) => Math.max(...question.messages.map((message) => message.time || 0));
+    return [...found.values()].sort((a, b) => last(b) - last(a));
+  }
+
   private chatNotes(key: string): Note[] {
     // Not GitHub comments: their own icons and names, and a label saying they stay in VS Code.
     const media = (name: string) => vscode.Uri.file(path.join(this.context.extensionPath, "media", name));
@@ -1219,6 +1250,7 @@ export class Review implements vscode.Disposable {
     }
     const mine = new Map<string, ThreadDraft>();
     for (const item of this.state?.threads?.items || []) if (item.url) mine.set(item.url, item);
+    const elsewhere = new Set<string>();
     for (const thread of this.github.pr?.threads || []) {
       const first = thread.comments[0];
       if (!first || thread.side !== "RIGHT" || this.hidden(thread)) continue;
@@ -1233,6 +1265,7 @@ export class Review implements vscode.Disposable {
       // were asked about its lines and stay with it.
       const lineKey = `L:${thread.path}:${start === line ? line : `${start}-${line}`}`;
       const key = draft ? draft.id : `gh:${first.url}`;
+      if (!draft) elsewhere.add(lineKey);
       const state = thread.outdated ? " " + badge("OUTDATED", "#57606a") : "";
       const fromDraft = new Map([...this.posted].filter(([, p]) => p.url === first.url).map(([n]) => [n, true]));
       const from = fromDraft.size ? ` (was draft ${[...fromDraft.keys()].join(", ")})` : "";
@@ -1286,6 +1319,24 @@ export class Review implements vscode.Disposable {
           answer,
         });
       }
+    }
+    this.questions = this.readQuestions(elsewhere);
+    for (const { key, path: filePath, start, end, messages } of this.questions) {
+      if (!this.file(filePath)) continue;
+      // Lines of a local edit are named as they were in the editor, not as reviewed.
+      const edited = messages.some((message) => message.role === "user" && message.text.endsWith(EDITED_LINES));
+      const now = (n: number) => edited ? n : this.nowAt(filePath, n);
+      const answer = this.unreadAnswer([key]);
+      want.set(key, {
+        uri: this.rightUri(filePath),
+        range: new vscode.Range(now(start) - 1, 0, Math.max(now(start), now(end)) - 1, 0),
+        label: answer ? "Question - agent replied" : "Question",
+        context: `new:${key}`,
+        canReply: true,
+        expanded: !!answer,
+        notes: this.chatNotes(key),
+        answer,
+      });
     }
     return want;
   }
@@ -1430,17 +1481,8 @@ export class Review implements vscode.Disposable {
     this.answers = new Map([...want].flatMap(([key, desired]) => desired.answer ? [[key, desired.answer] as const] : []));
     this.decorate();
     for (const [key, thread] of this.threads) {
-      // Threads the user opened from the diff stay until they are disposed by hand.
-      if (thread.contextValue?.startsWith("new")) {
-        const about = thread.contextValue.slice(4);
-        const notes = this.chatNotes(about);
-        const asked = notes.map((note) => note.savedBody).join("\0");
-        if (this.signatures.get(key) !== asked) {
-          thread.comments = notes;
-          this.signatures.set(key, asked);
-        }
-        continue;
-      }
+      // A question that is still being sent is not in the chat yet.
+      if (thread.contextValue === `new:${key}` && !this.chat.messages.some((message) => message.about === key)) continue;
       if (!want.has(key)) {
         thread.dispose();
         this.threads.delete(key);
@@ -1512,7 +1554,7 @@ export class Review implements vscode.Disposable {
     if (!filePath || !thread.range || this.reviewedRange(filePath, thread.range)) return "";
     const start = thread.range.start.line + 1;
     const end = thread.range.end.line + 1;
-    return `\n\n_About lines ${start === end ? start : `${start}-${end}`} of \`${filePath}\` as edited locally in ${this.repo}, not in pr.diff._`;
+    return `\n\n_About lines ${start === end ? start : `${start}-${end}`} of \`${filePath}\` as edited locally in ${this.repo}${EDITED_LINES}`;
   }
 
   async ask(reply: vscode.CommentReply): Promise<void> {
@@ -1520,14 +1562,22 @@ export class Review implements vscode.Disposable {
     if (!text) return;
     const about = this.about(reply.thread);
     if (!about) throw new Error("cannot tell what this question is about");
+    const context = about.startsWith("L:") ? this.editContext(reply.thread) : "";
     if (about.startsWith("L:") && !this.isManaged(reply.thread)) {
-      // Keep the thread the user typed into, so the answer lands where they asked.
-      reply.thread.contextValue = `new:${about}`;
-      reply.thread.label = "Question";
-      reply.thread.canReply = true;
-      this.threads.set(`new:${about}:${Date.now()}`, reply.thread);
+      const earlier = this.threads.get(about);
+      if (earlier) {
+        // Lines asked about before keep their one thread.
+        reply.thread.dispose();
+        earlier.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      } else {
+        // Keep the thread the user typed into, so the answer lands where they asked.
+        reply.thread.contextValue = `new:${about}`;
+        reply.thread.label = "Question";
+        reply.thread.canReply = true;
+        this.threads.set(about, reply.thread);
+      }
     }
-    this.chat = await this.backend.ask(about.startsWith("L:") ? text + this.editContext(reply.thread) : text, about);
+    this.chat = await this.backend.ask(text + context, about);
     await this.asked();
   }
 
@@ -1830,6 +1880,12 @@ export class Review implements vscode.Disposable {
     this.state = await this.backend.save({ comments: { version: comments.version, adds: [{
       path: filePath, start: at.start, end: at.end, body: reply.text,
     }] } });
+    // A question's thread is made anew for its talk.
+    for (const [key, thread] of this.threads) {
+      if (thread !== reply.thread) continue;
+      this.threads.delete(key);
+      this.signatures.delete(key);
+    }
     reply.thread.dispose();
     this.renderThreads();
     this.changed.fire();

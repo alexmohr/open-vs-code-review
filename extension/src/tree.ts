@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { Review, VERDICT_THEME } from "./review";
 
 type Node =
-  | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "threads" | "others" | "done" | "commits" }
+  | { kind: "group"; id: "files" | "staged" | "unposted" | "pending" | "posted" | "questions" | "threads" | "others" | "done" | "commits" }
   | { kind: "overview" }
   | { kind: "all" }
   | { kind: "since" }
@@ -16,6 +16,7 @@ type Node =
   | { kind: "file"; path: string }
   | { kind: "draft"; n: string }
   | { kind: "thread"; id: string }
+  | { kind: "question"; key: string }
   | { kind: "commit"; sha: string; title: string }
   | { kind: "note"; text: string };
 
@@ -42,6 +43,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       for (const id of ["staged", "unposted", "pending", "posted"] as const) {
         if (this.comments(id).length) groups.push({ kind: "group", id });
       }
+      if (review.lineQuestions().length) groups.push({ kind: "group", id: "questions" });
       if (review.threadDrafts().length || review.githubThreads(true).length) groups.push({ kind: "group", id: "threads" });
       if (review.githubThreads(false).length) groups.push({ kind: "group", id: "others" });
       if (review.doneThreads().length) groups.push({ kind: "group", id: "done" });
@@ -61,6 +63,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
     if (node.id === "staged" || node.id === "unposted" || node.id === "pending" || node.id === "posted") {
       return this.comments(node.id).map((item) => ({ kind: "draft", n: item.n }));
     }
+    if (node.id === "questions") return review.lineQuestions().map(({ key }) => ({ kind: "question", key }));
     if (node.id === "threads") {
       return [...review.threadDrafts().map((item): Node => ({ kind: "thread", id: item.id })),
         ...review.githubThreads(true).map(({ key }): Node => ({ kind: "ghthread", key }))];
@@ -147,13 +150,14 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           unposted: ["Not staged", this.comments("unposted").length],
           pending: [`Pending on ${review.forge}`, this.comments("pending").length],
           posted: ["Posted", this.comments("posted").length],
+          questions: ["Questions to the agent", review.lineQuestions().length],
           threads: ["Your threads", review.threadDrafts().length + review.githubThreads(true).length],
           others: ["Other threads", review.githubThreads(false).length],
           done: ["Done for you", review.doneThreads().length],
           commits: ["Commits", review.github.pr?.commits.length || 0],
         } as const;
         const [label, count] = counts[node.id];
-        const open = node.id === "files" || node.id === "staged" || node.id === "unposted" || node.id === "pending";
+        const open = node.id === "files" || node.id === "staged" || node.id === "unposted" || node.id === "pending" || node.id === "questions";
         const item = new vscode.TreeItem(label, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         item.description = String(count);
         if (node.id === "files") {
@@ -233,6 +237,22 @@ export class Tree implements vscode.TreeDataProvider<Node> {
         item.resourceUri = vscode.Uri.from({ scheme: "review-verdict", path: `/${node.id}`, query: thread?.verdict || "" });
         if (review.agentReplied(node.id)) this.replied(item);
         item.command = { command: "review.openThread", title: "Go to Thread", arguments: [node.id, thread?.url] };
+        return item;
+      }
+      case "question": {
+        const question = review.lineQuestions().find((q) => q.key === node.key);
+        const asked = question?.messages.filter((message) => message.role === "user") || [];
+        const last = asked[asked.length - 1];
+        const item = new vscode.TreeItem((asked[0]?.text || "").split("\n")[0].slice(0, 80) || node.key);
+        item.id = `question:${node.key}`;
+        const at = question ? `${path.basename(question.path)}:${question.start}${question.end > question.start ? `-${question.end}` : ""}` : "";
+        const status = last?.status === "queued" ? "queued, " : last?.status === "working" ? "agent working, " : "";
+        item.description = `${status}${at}${asked.length > 1 ? `, ${asked.length} questions` : ""}`;
+        item.tooltip = new vscode.MarkdownString(question?.messages
+          .map((message) => `**${message.role === "user" ? "You" : "Agent"}**: ${message.text}`).join("\n\n---\n\n") || "");
+        item.iconPath = new vscode.ThemeIcon("question", new vscode.ThemeColor("charts.purple"));
+        if (review.agentReplied(node.key)) this.replied(item);
+        item.command = { command: "review.openThread", title: "Go to Question", arguments: [node.key] };
         return item;
       }
       case "hunk": {
