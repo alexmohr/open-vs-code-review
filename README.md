@@ -136,6 +136,7 @@ is Option, and the buttons show the macOS glyphs; elsewhere they spell out the k
 | Ctrl+Alt+Shift+P | Post the agent's answer as a reply |
 | Ctrl+Alt+L | Copy the thread's link |
 | Cmd/Ctrl+Enter, Escape | In a comment's text box: its first button, cancel an edit |
+| Cmd/Ctrl+Shift+Enter | In a comment's text box: ask the agent |
 
 ## Settings
 
