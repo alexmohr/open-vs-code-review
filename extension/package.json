@@ -1,7 +1,7 @@
 {
   "name": "open-vs-code-review",
   "displayName": "Open VS Code Review",
-  "description": "Read, refine and post an AI agent's code review of a GitHub PR or GitLab MR in VS Code, and ask the agent session that wrote it.",
+  "description": "Read, refine and post an AI agent's code review of a GitHub or GitLab PR in VS Code, and ask the agent session that wrote it.",
   "version": "0.1.0",
   "publisher": "alexmohr",
   "license": "MIT",
@@ -42,7 +42,7 @@
         "review.worktreeRoot": {
           "type": "string",
           "default": "",
-          "description": "Where temporary checkouts at a PR's head are created and clones are looked for. Empty: next to the clone the review was started in."
+          "description": "Where temporary checkouts at a PRs head are created and clones are looked for. Empty: next to the clone the review was started in."
         },
         "review.opencode": {
           "type": "string",
@@ -72,7 +72,7 @@
         "review.autoOpen": {
           "type": "boolean",
           "default": true,
-          "description": "When the checked-out branch has an open PR with reviews or MR with comments, show its review threads on the files without being asked."
+          "description": "When the checked-out branch has an open PR with reviews or, on GitLab, comments, show its review threads on the files without being asked."
         },
         "review.agentThread": {
           "type": "boolean",
@@ -114,7 +114,7 @@
     "viewsWelcome": [
       {
         "view": "review.tree",
-        "contents": "No review open.\n[Open Review](command:review.open)\n[Open a PR or MR](command:review.openPr)\n[Open This Branch's PR](command:review.openBranchPr)"
+        "contents": "No review open.\n[Open Review](command:review.open)\n[Open a PR](command:review.openPr)\n[Open PR for This Branch](command:review.openBranchPr)"
       }
     ],
     "commands": [
@@ -427,13 +427,13 @@
       },
       {
         "command": "review.openPr",
-        "title": "Open a PR or MR...",
+        "title": "Open a PR...",
         "category": "Review",
         "icon": "$(git-pull-request-go-to-changes)"
       },
       {
         "command": "review.openBranchPr",
-        "title": "Open This Branch's PR",
+        "title": "Open PR for This Branch",
         "category": "Review",
         "icon": "$(git-branch)"
       },
@@ -445,7 +445,7 @@
       },
       {
         "command": "review.workOnPr",
-        "title": "Work on My PR's or MR's Review Threads...",
+        "title": "Work on My PR Review Threads...",
         "category": "Review",
         "icon": "$(git-pull-request)"
       },

@@ -1715,13 +1715,13 @@ export class Review implements vscode.Disposable {
     return path.basename(this.backend.dir).endsWith("-threads");
   }
 
-  // A PR or MR opened from the list, which no agent has reviewed: the skill writes summary.md.
+  // A PR opened from the list, which no agent has reviewed: the skill writes summary.md.
   get unreviewed(): boolean {
     return !!this.target && !this.target.local && !this.own && !fs.existsSync(path.join(this.backend.dir, "summary.md"));
   }
 
   async reviewWithAgent(): Promise<void> {
-    if (!this.target || this.target.local) throw new Error("only a PR or MR can be reviewed from here");
+    if (!this.target || this.target.local) throw new Error("only a PR can be reviewed from here");
     const config = vscode.workspace.getConfiguration("review");
     const text = `Use the review skill to review ${targetText(this.target)}. Use ${this.backend.dir} as its review `
       + `directory; it was opened from VS Code and may already hold pr.json, pr.diff and comments.md. Keep every `

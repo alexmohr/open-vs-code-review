@@ -312,7 +312,7 @@ export class Tree implements vscode.TreeDataProvider<Node> {
           item.description += unseen ? `, ${unseen} unseen hunk${unseen > 1 ? "s" : ""}` : ", all seen";
         }
         item.contextValue = "since";
-        item.tooltip = `Changes from the reviewed commit ${review.commit.slice(0, 7)} to the PR's head ${review.prHead()?.slice(0, 7)}`;
+        item.tooltip = `Changes from the reviewed commit ${review.commit.slice(0, 7)} to the PRs head ${review.prHead()?.slice(0, 7)}`;
         item.iconPath = new vscode.ThemeIcon("diff-multiple", new vscode.ThemeColor("charts.orange"));
         item.command = { command: "review.sinceReview", title: "Since Your Review" };
         return item;

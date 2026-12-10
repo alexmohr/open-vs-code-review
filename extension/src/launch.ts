@@ -26,7 +26,7 @@ export function forgeName(target?: Target): string {
 }
 
 export function requestName(target: Target): string {
-  return target.gitlab ? `MR !${target.number}` : `PR #${target.number}`;
+  return `PR ${target.gitlab ? "!" : "#"}${target.number}`;
 }
 
 // The server's ref for the head, which also holds commits of a fork.

@@ -411,7 +411,7 @@ export function activate(context: vscode.ExtensionContext): void {
       (error, stdout, stderr) => error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)));
   }
 
-  // A PR or MR URL, [host/]owner/repo#N or host/group/project!N, as review_app.py --pr takes it.
+  // A PR URL, [host/]owner/repo#N or host/group/project!N, as review_app.py --pr takes it.
   function prTarget(text: string): string | undefined {
     const mr = /^https?:\/\/([^/\s]+)\/(\S+?)\/-\/merge_requests\/(\d+)/.exec(text.trim());
     if (mr) return `${mr[1]}/${mr[2]}!${mr[3]}`;
@@ -422,8 +422,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   interface OpenRequest { label: string; description: string; url: string }
 
-  // The open PRs, or MRs where the repository is on GitLab, in this window's repository: all of
-  // them, or only the user's own.
+  // The open PRs in this window's repository: all of them, or only the user's own.
   async function openRequests(cwd: string, mine: boolean): Promise<OpenRequest[]> {
     const author = mine ? ["--author", "@me"] : [];
     const limit = mine ? "50" : "200";
@@ -443,29 +442,29 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   }
 
-  // One of the listed PRs or MRs, or one the user names, which may be closed or elsewhere.
+  // One of the listed PRs, or one the user names, which may be closed or elsewhere.
   async function pickPr(title: string, mine: boolean): Promise<string | undefined> {
     const cwd = folders()[0];
     let listed: OpenRequest[] = [];
     if (cwd) {
-      listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Listing PRs and MRs" },
+      listed = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Listing PRs" },
         () => openRequests(cwd, mine)).then((found) => found, (error: Error) => {
           log(`list: ${error.message}`);
-          void vscode.window.showWarningMessage(`Review: could not list the PRs or MRs. ${error.message}`);
+          void vscode.window.showWarningMessage(`Review: could not list the PRs. ${error.message}`);
           return [];
         });
     }
-    const other = { label: "$(edit) Enter a PR or MR URL...", description: "", url: "", alwaysShow: true };
+    const other = { label: "$(edit) Enter a PR URL...", description: "", url: "", alwaysShow: true };
     const picked = await vscode.window.showQuickPick([...listed, other], { title, matchOnDescription: true });
     if (!picked) return undefined;
     const text = picked.url || await vscode.window.showInputBox({
       title, prompt: "A URL, [host/]owner/repo#N or host/group/project!N",
-      validateInput: (v) => prTarget(v) ? undefined : "not a PR or MR",
+      validateInput: (v) => prTarget(v) ? undefined : "not a PR",
     });
     return text ? prTarget(text) : undefined;
   }
 
-  // The checked-out branch's open PR or MR, and whether someone has reviewed or commented on it.
+  // The checked-out branch's open PR, and whether someone has reviewed or commented on it.
   async function branchRequest(folder: string): Promise<{ url: string; reviewed: boolean } | undefined> {
     const pr = await run("gh", ["pr", "view", "--json", "url,state,reviews"], folder)
       .then(JSON.parse).catch(() => undefined) as { url: string; state: string; reviews: unknown[] } | undefined;
@@ -491,7 +490,7 @@ export function activate(context: vscode.ExtensionContext): void {
     return `${targetDir(parsed)}-threads`;
   }
 
-  // A PR's or MR's existing review, otherwise a folder with the diff and no comments yet.
+  // A PR's existing review, otherwise a folder with the diff and no comments yet.
   function requestDir(parsed: Target): string {
     const existing = reviewDirs(reviewRoot()).map((item) => item.dir).find((dir) => {
       const found = front(dir).target;
@@ -509,7 +508,7 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   async function openPr(): Promise<void> {
-    const target = await pickPr("Open a PR or MR", false);
+    const target = await pickPr("Open a PR", false);
     const parsed = target && parseTarget(target);
     if (!target || !parsed) return;
     const dir = requestDir(parsed);
@@ -622,7 +621,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // The reviewers' threads of the user's own PR, to discuss with the agent and have it fix: a
   // folder like a review's, without comments, opened on a checkout of the PR branch.
   async function workOnPr(): Promise<void> {
-    const target = await pickPr("Work on the review threads of your PR or MR", true);
+    const target = await pickPr("Work on the review threads of your PR", true);
     const parsed = target && parseTarget(target);
     if (!target || !parsed) return;
     const dir = threadsDir(target)!;
