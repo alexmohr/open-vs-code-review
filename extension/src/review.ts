@@ -803,6 +803,14 @@ export class Review implements vscode.Disposable {
     return file ? { kind: "pr", spans: hunks.spans(file) } : undefined;
   }
 
+  // Where a line on the left of the PR's diff is now; undefined for a line shown as it is.
+  sourceLine(uri: vscode.Uri, line: number): { uri: vscode.Uri; line: number } | undefined {
+    const query = new URLSearchParams(uri.query);
+    if (uri.scheme !== SCHEME || query.get("side") !== "old" || query.get("rev") !== "pr" || query.get("dir") !== this.backend.dir) return undefined;
+    const file = this.file(this.pathOf(uri)!);
+    return !file || file.status === "deleted" ? undefined : { uri: this.rightUri(file.path), line: local.toWorking(file, line) };
+  }
+
   // The changed file, and its hunk, that a line of any editor is at.
   placeAt(uri: vscode.Uri, line: number): { path: string; hunk?: { key: string; index: number } } | undefined {
     const filePath = this.pathOf(uri);
