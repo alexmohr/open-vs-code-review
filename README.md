@@ -24,6 +24,9 @@ the PR head:
   changed: a hunk the author edits counts as unseen again (Ctrl+Alt+Enter marks the hunk at the
   cursor and jumps to the next unseen one, Ctrl+Alt+N jumps); a hunk opens in the diff of its
   whole file, or in the multi-file diff with `review.hunkView` set to `all`;
+- your own edits in the review's checkout, shown on save as if they were committed: their hunks join
+  the changed files, unseen until you mark them, "Local changes" lists them apart, and comments stay
+  on their lines. Nothing is staged or committed for you, and a comment on an edited line can only go to the agent;
 - the standards a comment cites, collapsed under it, with their formulas rendered and a link to
   the clause in the standard's own file;
 - an "Ask" box on every comment and thread that sends the question to the agent session that wrote
