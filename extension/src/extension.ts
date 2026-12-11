@@ -10,7 +10,7 @@ import { Span } from "./hunks";
 import { Target, folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
 import * as worktree from "./worktree";
 import { Overview } from "./overview";
-import { Note, Review, SCHEME, ThreadTarget, log, removeCheckout, resolveHome, scriptPath } from "./review";
+import { Note, Review, SCHEME, ThreadRow, ThreadTarget, log, removeCheckout, resolveHome, scriptPath } from "./review";
 import { Tree } from "./tree";
 
 let review: Review | undefined;
@@ -226,6 +226,18 @@ export function activate(context: vscode.ExtensionContext): void {
       if (found) await run(found);
     });
   }
+
+  // One thread toggles; several selected sidebar rows are all resolved, or all reopened when none is open.
+  const resolveOne = onThread<ThreadTarget>(/^(other:gh:|mine:)/, (target) => current().toggleResolveOnGitHub(target as ThreadTarget));
+  const resolveOnGitHub = guard(async (target?: ThreadTarget, selected?: unknown) => {
+    if (Array.isArray(selected) && selected.length > 1) {
+      const rows = (selected as { kind?: string }[]).filter((node) => node.kind === "ghthread" || node.kind === "thread" || node.kind === "draft");
+      if (!rows.length) throw new Error("select thread rows to resolve");
+      await current().resolveThreads(rows as ThreadRow[]);
+      return;
+    }
+    await resolveOne(target as ThreadTarget);
+  });
 
   // A draft by its comment in the editor, or the selected ones by their rows in the sidebar.
   function onDrafts(run: (numbers: string[]) => unknown) {
@@ -511,7 +523,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("review.fixAndCommit", onOne((target: ThreadTarget) => current().fix(target, true))),
     vscode.commands.registerCommand("review.replyOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, false))),
     vscode.commands.registerCommand("review.replyAndResolve", onThread(/^(other:gh:|mine:)/, (target) => current().replyOnGitHub(target, true))),
-    vscode.commands.registerCommand("review.resolveOnGitHub", onThread(/^(other:gh:|mine:)/, (target) => current().toggleResolveOnGitHub(target))),
+    vscode.commands.registerCommand("review.resolveOnGitHub", resolveOnGitHub),
     vscode.commands.registerCommand("review.copyLink", onThread(/^(other:gh:|mine:)/, async (target) => {
       await vscode.env.clipboard.writeText(current().link(target));
       vscode.window.setStatusBarMessage("Review: link copied", 2000);

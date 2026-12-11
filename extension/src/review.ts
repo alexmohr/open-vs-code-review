@@ -1880,6 +1880,30 @@ export class Review implements vscode.Disposable {
     await this.sync(true);
   }
 
+  // Resolves every selected thread, or reopens them all when each one is already resolved, so a
+  // mixed selection ends up uniform instead of flipping each thread.
+  async resolveThreads(rows: ThreadRow[]): Promise<void> {
+    const found = new Map<string, GhThread>();
+    for (const row of rows) {
+      const thread = this.targetThread(row);
+      if (thread?.id) found.set(thread.id, thread);
+    }
+    if (!found.size) throw new Error(`none of the selected threads is on ${this.forge}`);
+    const resolve = [...found.values()].some((thread) => !thread.resolved);
+    const todo = [...found.values()].filter((thread) => thread.resolved !== resolve);
+    const failed: string[] = [];
+    for (const thread of todo) {
+      try {
+        await this.backend.reply(thread.id!, "", resolve);
+      } catch (error) {
+        failed.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    await this.sync(true);
+    if (failed.length) throw new Error(`${failed.length} of ${todo.length} threads failed: ${failed[0]}`);
+    vscode.window.setStatusBarMessage(`Review: ${todo.length} thread${todo.length === 1 ? "" : "s"} ${resolve ? "resolved" : "reopened"}`, 3000);
+  }
+
   // A comment's own link, or the thread's (its first comment's).
   link(target: ThreadTarget): string {
     if (target instanceof Note && /^https:\/\//.test(target.key)) return target.key;
