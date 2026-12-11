@@ -31,11 +31,13 @@
           "type": "string",
           "enum": [
             "opencode",
+            "devin",
             "listener"
           ],
           "default": "opencode",
           "enumDescriptions": [
             "Send each question to the opencode session that runs the review.",
+            "Send each question to the Devin session (started with --process-model=daemon) that runs in the review's directory.",
             "Only record questions; the session picks them up with review_app.py --wait."
           ]
         },

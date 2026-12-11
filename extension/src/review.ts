@@ -8,6 +8,7 @@ import {
 import * as gitx from "./git";
 import { forComment } from "./code";
 import { COMMANDS, command as commandUri, localize } from "./links";
+import * as devin from "./devin";
 import * as opencode from "./opencode";
 import { quotesMarkdown, splitContext } from "./cites";
 import * as hunks from "./hunks";
@@ -1965,6 +1966,7 @@ export class Review implements vscode.Disposable {
   // with --wait --once, so chat.jsonl stays the one record and the page sees the same thing.
   private async nudge(): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
+    if (config.get<string>("agent") === "devin" && !this.chat.listening) return this.nudgeDevin();
     if (config.get<string>("agent") !== "opencode" || this.chat.listening) return;
     const session = await this.session() || (this.own || this.unreviewed ? await this.newSession() : undefined);
     if (!session) {
@@ -1975,6 +1977,29 @@ export class Review implements vscode.Disposable {
     const text = `A question is waiting in the VS Code review panel for ${this.backend.dir}. Run\n\n`
       + `python3 -I ${script} --wait ${this.backend.dir} --once --timeout 5\n\nand follow what it prints.`;
     await opencode.prompt(config.get<string>("opencode") || "opencode", session, text);
+  }
+
+  // Devin has no session id recorded for the review: the held session that runs in the review's
+  // directory (the clone or checkout behind it) is the one. A prompt on a busy session is left to
+  // the daemon, which queues it behind the running turn.
+  private async nudgeDevin(): Promise<void> {
+    const dirs = [this.repo, this.backend.dir].filter((dir): dir is string => !!dir);
+    let session: devin.Session | undefined;
+    try {
+      session = (await devin.held()).find((s) => dirs.includes(s.cwd));
+    } catch (error: any) {
+      log(`devin: ${error.message}`);
+      void vscode.window.showWarningMessage(`Review: ${error.message}; the question waits for a listener.`);
+      return;
+    }
+    if (!session) {
+      void vscode.window.showWarningMessage("Review: no Devin session runs in the review's directory (it must use --process-model=daemon); the question waits for a listener.");
+      return;
+    }
+    const text = `A question is waiting in the VS Code review panel for ${this.backend.dir}. Run\n\n`
+      + `python3 -I ${scriptPath()} --wait ${this.backend.dir} --once --timeout 5\n\nand follow what it prints.`;
+    log(`devin: prompting ${session.id} (${session.state})`);
+    void devin.prompt(session.id, session.cwd, text).catch((error: Error) => log(`devin: ${error.message}`));
   }
 
   private async newSession(): Promise<string> {
