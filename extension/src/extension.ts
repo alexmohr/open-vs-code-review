@@ -355,6 +355,11 @@ export function activate(context: vscode.ExtensionContext): void {
     })),
     vscode.commands.registerCommand("review.overview", guard(() => { current(); return overview.show(); })),
     vscode.commands.registerCommand("review.allChanges", guard(() => current().openAll())),
+    // The built-in Alt+Z toggles one editor only; flipping the setting makes every diff follow.
+    vscode.commands.registerCommand("review.toggleWordWrap", guard(async () => {
+      const cfg = vscode.workspace.getConfiguration("diffEditor");
+      await cfg.update("wordWrap", cfg.get<string>("wordWrap") === "on" ? "off" : "on", vscode.ConfigurationTarget.Global);
+    })),
     vscode.commands.registerCommand("review.markHunk", guard((key: string, seen: boolean) => current().markSeen([key], seen))),
     vscode.commands.registerCommand("review.markHunkAndNext", guard((key?: string, kind?: "pr" | "delta") => {
       // From the keyboard after scrolling away from the cursor: the hunk being read, not the cursor's.

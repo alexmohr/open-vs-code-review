@@ -125,6 +125,11 @@
         "icon": "$(folder-opened)"
       },
       {
+        "command": "review.toggleWordWrap",
+        "title": "Toggle Word Wrap in All Diffs",
+        "category": "Review"
+      },
+      {
         "command": "review.refresh",
         "title": "Refresh",
         "category": "Review",
@@ -1634,6 +1639,11 @@
         "command": "review.markHunkAndNext",
         "key": "ctrl+alt+enter",
         "when": "review.open && editorTextFocus"
+      },
+      {
+        "command": "review.toggleWordWrap",
+        "key": "alt+z",
+        "when": "review.open && isInDiffEditor"
       },
       {
         "command": "review.nextUnseenHunk",
