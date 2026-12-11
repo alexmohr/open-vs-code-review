@@ -379,6 +379,9 @@ as written, like any edit.
 - With opencode, the extension is connected to this session: when no `--wait` listens, it sends
   this session a message to run `review_app.py --wait "$D" --once`. Follow what that prints,
   which does not ask to listen again.
+- With Devin, the extension prompts the same way when the session runs in Devin's daemon
+  (`devin --process-model=daemon`, the default in its config here) in the review's directory. Do
+  not start a background `--wait`: Devin is not woken when a background command exits.
 - When this harness tells you once a background command exits, start listening in the background
   right after opening the review and after each answer; the session stays free meanwhile.
 - Otherwise listen only when the user asks ("listen to the review"), in the foreground with
