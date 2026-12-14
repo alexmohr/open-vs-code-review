@@ -1,5 +1,6 @@
 import * as path from "path";
 import * as vscode from "vscode";
+import { DiffFile } from "./backend";
 import { Review, VERDICT_THEME } from "./review";
 
 export type Node =
@@ -18,7 +19,10 @@ export type Node =
   | { kind: "thread"; id: string }
   | { kind: "question"; key: string }
   | { kind: "commit"; sha: string; title: string }
-  | { kind: "note"; text: string };
+  | { kind: "note"; text: string }
+  | { kind: "idle" }
+  | { kind: "working" }
+  | { kind: "workfile"; path: string };
 
 const LETTER: Record<string, string> = { added: "A", deleted: "D", renamed: "R", binary: "B", modified: "M" };
 
@@ -26,6 +30,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
   private readonly changed = new vscode.EventEmitter<Node | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
   review?: Review;
+  // The checkout's uncommitted changes, listed while no review is open.
+  working?: { repo: string; files: DiffFile[] };
 
   refresh(): void {
     this.changed.fire(undefined);
@@ -33,7 +39,12 @@ export class Tree implements vscode.TreeDataProvider<Node> {
 
   getChildren(node?: Node): Node[] {
     const review = this.review;
-    if (!review) return [];
+    if (!review) {
+      const files = this.working?.files || [];
+      if (!files.length) return [];
+      if (!node) return [{ kind: "idle" }, { kind: "working" }];
+      return node.kind === "working" ? files.map((file): Node => ({ kind: "workfile", path: file.path })) : [];
+    }
     if (!node) {
       const groups: Node[] = [{ kind: "overview" }, { kind: "all" }];
       if (review.allSpans("pr").length) groups.push({ kind: "continue" });
@@ -140,7 +151,8 @@ export class Tree implements vscode.TreeDataProvider<Node> {
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
-    const review = this.review!;
+    const review = this.review;
+    if (!review) return this.idleItem(node);
     switch (node.kind) {
       case "overview": {
         const item = new vscode.TreeItem(review.state?.pr?.title || review.name);
@@ -370,7 +382,39 @@ export class Tree implements vscode.TreeDataProvider<Node> {
       }
       case "note":
         return new vscode.TreeItem(node.text);
+      default:
+        return this.idleItem(node);
     }
+  }
+
+  private idleItem(node: Node): vscode.TreeItem {
+    const { repo, files } = this.working || { repo: "", files: [] };
+    if (node.kind === "working") {
+      const item = new vscode.TreeItem("Working changes", vscode.TreeItemCollapsibleState.Expanded);
+      item.id = "working";
+      item.description = `${files.length} file${files.length === 1 ? "" : "s"}`;
+      item.tooltip = `Uncommitted changes in ${repo}`;
+      item.iconPath = new vscode.ThemeIcon("edit", new vscode.ThemeColor("charts.yellow"));
+      return item;
+    }
+    if (node.kind === "workfile") {
+      const file = files.find((f) => f.path === node.path);
+      const signs = (file?.hunks || []).flatMap((hunk) => hunk.rows.map(([sign]) => sign));
+      const uri = vscode.Uri.file(path.join(repo, node.path));
+      const item = new vscode.TreeItem(path.basename(node.path));
+      item.id = `working:${node.path}`;
+      item.resourceUri = uri;
+      item.description = `${LETTER[file?.status || ""] || "M"}  +${signs.filter((s) => s === "+").length} -${signs.filter((s) => s === "-").length}`;
+      item.tooltip = node.path;
+      item.command = file?.status === "added" ? { command: "vscode.open", title: "Open", arguments: [uri] }
+        : { command: "git.openChange", title: "Open Changes", arguments: [uri] };
+      return item;
+    }
+    const item = new vscode.TreeItem("No review open");
+    item.id = "idle";
+    item.iconPath = new vscode.ThemeIcon("code-review");
+    item.command = { command: "review.open", title: "Open Review" };
+    return item;
   }
 
   async check(event: vscode.TreeCheckboxChangeEvent<Node>): Promise<void> {

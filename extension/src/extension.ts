@@ -2,10 +2,11 @@ import * as cp from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { Backend } from "./backend";
+import { Backend, DiffFile } from "./backend";
 import { Verdicts } from "./decorations";
 import { follow } from "./follow";
 import * as gitx from "./git";
+import * as local from "./local";
 import { Span } from "./hunks";
 import { Target, folders, front, headWorktree, openWindow, parseTarget, targetText } from "./launch";
 import * as worktree from "./worktree";
@@ -292,6 +293,7 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.window.withProgress({ location: { viewId: "review.tree" }, title: "Opening review" }, () => next.load());
     review = next;
     tree.review = next;
+    tree.working = undefined;
     await context.workspaceState.update("lastReview", dir);
     await vscode.commands.executeCommand("setContext", "review.open", true);
     next.onDidChangeSeen(() => {
@@ -706,11 +708,34 @@ export function activate(context: vscode.ExtensionContext): void {
     return run("python3", ["-I", scriptPath(), "--pr", target, dir]);
   }
 
+  // With no review, the panel lists what the checkout has changed, so it is never blank on a dirty tree.
+  let listing = Promise.resolve();
+  function listWorking(): Promise<void> {
+    listing = listing.then(async () => {
+      if (review) return;
+      let found: { repo: string; files: DiffFile[] } | undefined;
+      for (const folder of folders()) {
+        if (!(await gitx.isRepo(folder))) continue;
+        const [files] = await local.changes(folder, ["HEAD"]).catch(() => [[] as DiffFile[]]);
+        if (files.length) {
+          found = { repo: folder, files };
+          break;
+        }
+      }
+      if (review || JSON.stringify(found) === JSON.stringify(tree.working)) return;
+      tree.working = found;
+      tree.refresh();
+    }).catch((error) => log(`working changes: ${error instanceof Error ? error.message : String(error)}`));
+    return listing;
+  }
+
   function close(): void {
     review?.dispose();
     review = undefined;
     tree.review = undefined;
+    tree.working = undefined;
     tree.refresh();
+    void listWorking();
     updateStatus();
     void vscode.commands.executeCommand("setContext", "review.open", false);
   }
@@ -821,12 +846,38 @@ export function activate(context: vscode.ExtensionContext): void {
     .map((folder) => context.globalState.get<string>(`folderReview:${folder}`))
     .find((dir): dir is string => !!dir && fs.existsSync(dir));
   void watchHeads();
+  // A review whose files were deleted is closed, once the files stay gone through two checks in a
+  // row so a rewrite in progress does not count.
+  let missing = 0;
+  const vanished = setInterval(() => {
+    const dir = review?.backend.dir;
+    const gone = !!dir && !["comments.md", "threads.md"].some((name) => fs.existsSync(path.join(dir, name)));
+    missing = gone ? missing + 1 : 0;
+    if (missing < 2) return;
+    missing = 0;
+    log(`review ${dir} is gone`);
+    close();
+  }, 3000);
+  context.subscriptions.push({ dispose: () => clearInterval(vanished) });
+  let working: NodeJS.Timeout | undefined;
+  const listSoon = (uri: vscode.Uri) => {
+    if (review || /[\\/]\.git([\\/]|$)/.test(uri.fsPath) && !/[\\/]\.git[\\/]index$/.test(uri.fsPath)) return;
+    clearTimeout(working);
+    working = setTimeout(() => void listWorking(), 1000);
+  };
+  const edits = vscode.workspace.createFileSystemWatcher("**/*");
+  edits.onDidChange(listSoon);
+  edits.onDidCreate(listSoon);
+  edits.onDidDelete(listSoon);
+  context.subscriptions.push(edits);
   const last = made || context.workspaceState.get<string>("lastReview");
   if (made) void open(made).catch(report);
   else {
     // The branch's own PR first; otherwise the review this window showed last.
     void detect().then(() => {
-      if (!review && last && fs.existsSync(last) && !path.basename(last).endsWith("-threads")) void open(last).catch(report);
+      if (!review && last && !path.basename(last).endsWith("-threads") && reviewDirs(path.dirname(last)).some((item) => item.dir === last)) {
+        void open(last).catch(report);
+      } else if (!review) void listWorking();
     });
   }
 }
