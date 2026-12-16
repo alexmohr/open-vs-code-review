@@ -667,9 +667,11 @@ def wait(directory, timeout, once=False):
 def delivery(directory, questions, once=False):
     if any(q.get("about") == "post" for q in questions):
         return f"""The user clicked Post on the review page of {directory}. That is the explicit OK
-to post this review (step 5 of the review skill): re-read comments.md and threads.md, check the
-head, create or append to the pending review (draft notes on GitLab), verify it, and act on the thread choices. Never
-submit it. Then report to the page what was posted (the review URL, comments added, replies,
+to post this review (step 5 of the review skill): run
+python3 -I {SCRIPT.replace('review_app.py', 'build_review.py')} --post {directory}
+It checks the head, creates or appends to the pending review (draft notes on GitLab), verifies it and
+acts on the thread choices. Never submit it. If it exits with status 3 the head moved: refresh as step 5 says and
+run it again. Then report to the page what was posted (the review URL, comments added, replies,
 resolved threads, or what blocked posting){" and listen again" if not once else ""}:
 
 python3 -I {SCRIPT} --answer {directory} {questions[0].get('id')} <<'ANSWER'
