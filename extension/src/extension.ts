@@ -450,12 +450,12 @@ export function activate(context: vscode.ExtensionContext): void {
       const detail = [
         unstaged.length ? `Warning: not staged, so NOT posted: comment ${unstaged.join(", ")}.` : "",
         `${staged} staged comment${staged === 1 ? "" : "s"} will be posted.`,
-        r.checkout() ? `Post and Clean Up removes the temporary checkout ${r.checkout()} once the agent reports the review posted.` : "",
+        r.checkout() ? `Post and Clean Up removes the temporary checkout ${r.checkout()} once the review is posted.` : "",
       ].filter(Boolean).join("\n\n");
       const answer = await vscode.window.showWarningMessage(
         r.target?.gitlab
-          ? "Ask the agent to post this review as draft notes on GitLab? They are never submitted; you submit them on GitLab."
-          : "Ask the agent to post this review as a pending GitHub review? It is never submitted; you submit it on GitHub.",
+          ? "Post this review as draft notes on GitLab? They are never submitted; you submit them on GitLab."
+          : "Post this review as a pending GitHub review? It is never submitted; you submit it on GitHub.",
         { modal: true, detail },
         ...buttons);
       if (answer) await r.post(answer === "Post and Clean Up");

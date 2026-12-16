@@ -1954,7 +1954,36 @@ export class Review implements vscode.Disposable {
     await removeCheckout(this.context, tree);
   }
 
+  // The posting itself is one script call, build_review.py --post; the agent is only asked when
+  // that cannot finish alone (the head moved, so the review files need a refresh, or it failed).
   async post(cleanUp = false): Promise<void> {
+    const script = path.join(path.dirname(scriptPath()), "build_review.py");
+    const result = await new Promise<{ code: number; out: string }>((done) => {
+      cp.execFile("python3", ["-I", script, "--post", this.backend.dir], { cwd: this.backend.dir, timeout: 180000 },
+        (error, stdout, stderr) => done({
+          code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+          out: (error ? stderr || stdout || error.message : stdout).trim(),
+        }));
+    });
+    if (result.code === 0) {
+      log(`posted: ${result.out.replace(/\n/g, " | ")}`);
+      const url = result.out.split("\n").map((line) => /https?:\/\/\S+/.exec(line)?.[0]).filter(Boolean).pop();
+      void vscode.window.showInformationMessage(`Review: ${this.name} posted; you submit it on ${this.forge}.`,
+        ...(url ? ["Open in Browser"] : [])).then((open) => {
+        if (open && url) void vscode.env.openExternal(vscode.Uri.parse(url));
+      });
+      await this.sync(true);
+      if (cleanUp) await this.cleanUp(false).catch((error) => void vscode.window.showWarningMessage(`Review: ${error.message}`));
+      return;
+    }
+    const reason = result.code === 3 ? `${result.out}. Asking the agent to refresh the review first.` : result.out;
+    log(`post: exit ${result.code}: ${result.out}`);
+    if (result.code !== 3) {
+      const retry = await vscode.window.showWarningMessage(`Review: posting failed. ${reason}`, "Ask the Agent");
+      if (retry !== "Ask the Agent") return;
+    } else {
+      void vscode.window.showInformationMessage(`Review: ${reason}`);
+    }
     this.cleanUpAfterPost = cleanUp;
     this.chat = await this.backend.ask("Post the review.", "post");
     await this.nudge();
