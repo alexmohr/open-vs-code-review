@@ -481,62 +481,28 @@ Post only when the user says so for this review ("post it", "post the comments")
 in VS Code, which reaches you through `--wait` like a question. Feedback on the draft is
 not an OK. After posting from VS Code, report the result to it with `--answer`.
 
-1. Re-read `$D/comments.md` and `$D/threads.md` in full; the user may have edited them.
-   Only staged comments are posted. When some are not staged, warn the user and name their
-   numbers; post the staged ones and do not stage the rest yourself. With none staged, post no
-   comments, only act on the threads.
-2. Check the head has not moved: `gh pr view <N> -R <owner>/<repo> --json headRefOid`. If it
-   moved, tell the user, refresh `pr.diff` and `commit:`, recompute the line numbers (and
-   re-verify affected findings and threads) and rerun `--context` and `--code` before posting.
-3. Look for a pending review of the user (GitHub shows a pending review only to its author):
+1. Re-read `$D/comments.md` and `$D/threads.md` in full; the user may have edited them. Only
+   staged comments are posted. When some are not staged, warn the user and name their numbers;
+   do not stage the rest yourself. With none staged, only the threads are acted on.
+2. Run the one script that posts:
 
    ```bash
-   gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews \
-     --jq '.[] | select(.state == "PENDING") | "\(.id) \(.node_id) \(.commit_id) \(.html_url)"'
+   python3 -I ~/.agents/skills/review/scripts/build_review.py --post "$D"
    ```
 
-4. No pending review: build the payload and create one **without an `event`**, which leaves it
-   `PENDING`:
-
-   ```bash
-   python3 -I ~/.agents/skills/review/scripts/build_review.py "$D/comments.md" > "$D/review.json"
-   gh api -X POST repos/<owner>/<repo>/pulls/<N>/reviews --input "$D/review.json" \
-     --jq '"\(.id) \(.state) \(.html_url)"'
-   ```
-
-   A pending review exists: append to it. Do not create another one or ask the user to submit or
-   discard it.
-
-   ```bash
-   python3 -I ~/.agents/skills/review/scripts/build_review.py --append <node_id> "$D/comments.md"
-   ```
-
-   It adds one thread per staged section, leaves the existing comments and body alone, and skips a
-   comment that is already there, so rerun it after fixing a failure. It fails when GitHub does
-   not anchor a comment on the requested lines; report that, especially when the review's
-   `commit_id` differs from `commit:`.
-
-   The script joins hard-wrapped paragraphs (GitHub renders every newline), keeps lists and code
-   blocks, and maps `## path:a-b` to a multi-line comment.
-5. Verify: `state` is `PENDING`, and
-   `gh api --paginate repos/<owner>/<repo>/pulls/<N>/reviews/<id>/comments --jq '.[].id' | wc -l`
-   equals the number of staged sections, or after appending the earlier comments plus the added ones.
-6. Threads: act on the choices in `threads.md` with the pending review's node id. Replies need a
-   pending review; when there are no comments and no pending review, create an empty one with
-   `gh api -X POST repos/<owner>/<repo>/pulls/<N>/reviews -f commit_id=<commit> --jq .node_id`.
-   Without replies pass `-`.
-
-   ```bash
-   python3 -I ~/.agents/skills/review/scripts/build_review.py --threads <node_id> "$D/threads.md" "$D/threads.jsonl"
-   ```
-
-   Replies go into the pending review and stay private until the user submits it. Resolving
-   takes effect at once and is visible to everyone; it skips a thread that is already resolved
-   and never unresolves. A reply already in its thread is skipped, so rerun after a failure. It
-   needs the thread `id` in `threads.jsonl`; refetch the threads (above) if it is missing.
-7. Give the user the review URL, and say when the comments went into an existing draft, which
-   replies were added and which threads were resolved. They finish the review on GitHub
-   ("Finish your review").
+   It checks the head, adds the staged comments to the user's pending review (creating one when
+   there is none, draft notes on GitLab), counts the comments to verify, then acts on the
+   choices in `threads.md`: replies go into the pending review, resolving takes effect at once
+   and is visible to everyone, and nothing is ever unresolved. A comment or reply already
+   there is skipped, so rerun it after a failure. It fails when GitHub does not anchor a comment
+   on the requested lines; report that, especially when the review's `commit_id` differs from
+   `commit:`. The VS Code Post button runs the same command without the agent.
+3. Exit status 3 means the head moved and nothing was posted. Tell the user, refresh `pr.diff`
+   and `commit:`, recompute the line numbers (and re-verify affected findings and threads),
+   rerun `--context` and `--code`, then run it again.
+4. Give the user the review URL it printed, and say when the comments went into an existing
+   draft, which replies were added and which threads were resolved. They finish the review on
+   GitHub ("Finish your review").
 
 Never pass `event`, never call the submit endpoint, and never delete the pending review or change
 what is already in it unless the user asks.
@@ -557,17 +523,11 @@ python3 -I ~/.agents/skills/review/scripts/gitlab_api.py --fetch <target> "$D"
 It writes `pr.json`, `pr.diff` and `threads.jsonl` (the user's published threads) and prints the
 head commit and its pipeline. The context, code and stage commands of step 4 work unchanged.
 
-Step 5, instead of items 2 to 6. There is no review object: the comments become draft notes,
-which only the user sees until they submit their review on GitLab.
+Step 5 is the same `--post "$D"`, which on GitLab creates draft notes. There is no review
+object: they stay private to the user until they submit their review on GitLab.
 
-```bash
-python3 -I ~/.agents/skills/review/scripts/gitlab_api.py --head <target>   # must equal `commit:`
-python3 -I ~/.agents/skills/review/scripts/build_review.py --append - "$D/comments.md"
-python3 -I ~/.agents/skills/review/scripts/build_review.py --threads - "$D/threads.md" "$D/threads.jsonl"
-```
-
-`--append` skips a comment that is already a draft and fails when GitLab cannot anchor one.
-`--threads` adds replies as draft notes and resolves at once. A line starting with `/` such as
+`--post` skips a comment that is already a draft and fails when GitLab cannot anchor one.
+It adds thread replies as draft notes and resolves at once. A line starting with `/` such as
 `/approve` or `/merge` is a GitLab quick action; the scripts refuse it, so reword. Never publish
 the drafts, never call `bulk_publish`, `publish`, `approve` or `merge`. Give the user the URL of
 the MR's changes, where they submit the review.

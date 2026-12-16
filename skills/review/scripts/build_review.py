@@ -4,6 +4,7 @@ For a GitLab merge request (`target: host/group/project!N`), `--append -` create
 draft notes, and `--threads -` and `--post-one` act on the merge request; there is no payload.
 
 Usage: python3 -I build_review.py comments.md > review.json
+       python3 -I build_review.py --post <review dir>
        python3 -I build_review.py --context pr.diff comments.md
        python3 -I build_review.py --code pr.diff threads.md threads.jsonl
        python3 -I build_review.py --append <review node id> comments.md
@@ -34,6 +35,12 @@ unresolves. Without replies the review may be `-`.
 
 Only staged comments go into the review (`<!-- staged: <hash> -->`, the hash of the text the
 user staged); `--stage` and `--unstage` set that marker when the user asks to.
+
+`--post` is the whole of posting a review from its folder (comments.md, threads.md, threads.jsonl):
+it checks that the head has not moved, adds the staged comments to the user's PENDING review
+(creating one when there is none, draft notes on GitLab), verifies the count, then acts on the
+thread choices. It never submits. Exit status 3 means the head moved or the review is not
+postable; nothing was posted and the files need a refresh first.
 
 `--post-one` publishes comment <n> on its own, outside any review, as the user asked from the
 editor, and marks its section `<!-- posted: <url> -->`. A marked section is left out of the
@@ -636,7 +643,7 @@ def mark_staged(section, body, staged):
     return f"{heading}\n\n<!-- staged: {stamp(body)} -->\n{rest}"
 
 
-def payload(path, src=None, staged_only=True):
+def payload(path, src=None, staged_only=True, allow_empty=False):
     src = CONTEXT.sub("", src if src is not None else open(path, encoding="utf-8").read())
     commit = front_matter_commit(src)
     parts = HEADING.split(CITE.sub("", src))
@@ -664,7 +671,7 @@ def payload(path, src=None, staged_only=True):
         comments.append(comment)
     if unstaged:
         print(f"warning: not staged, left out: {', '.join(unstaged)}", file=sys.stderr)
-    if not comments:
+    if not comments and not allow_empty:
         sys.exit("no staged comments to post" if unstaged else "no `## <n>. <path>:<line>` sections found")
     return {"commit_id": commit, "comments": comments}
 
@@ -792,6 +799,93 @@ def post_one(number, path):
     print(url)
 
 
+HEAD_MOVED = 3
+
+
+def gh_api(host, args, body=None):
+    command = ["gh", "api", *args] + (["--hostname", host] if host else [])
+    result = subprocess.run(command, input=json.dumps(body).encode() if body is not None else None,
+                            capture_output=True)
+    if result.returncode != 0:
+        sys.exit((result.stdout + result.stderr).decode(errors="replace"))
+    return result.stdout.decode()
+
+
+def current_head(target):
+    host, repo, number = target.groups()
+    if target.gitlab:
+        return gl.api(host, gl.merge_request(target))["sha"]
+    return gh_api(host, [f"repos/{repo}/pulls/{number}", "--jq", ".head.sha"]).strip()
+
+
+def own_pending_review(target):
+    """(id, node id, commit, url) of the user's PENDING review; GitHub shows it only to its author."""
+    host, repo, number = target.groups()
+    out = gh_api(host, ["--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
+                        '.[] | select(.state == "PENDING") | "\\(.id) \\(.node_id) \\(.commit_id) \\(.html_url)"'])
+    lines = out.split("\n")[0].split()
+    return tuple(lines) if len(lines) == 4 else None
+
+
+def review_comment_count(target, review_id):
+    host, repo, number = target.groups()
+    out = gh_api(host, ["--paginate", f"repos/{repo}/pulls/{number}/reviews/{review_id}/comments",
+                        "--jq", ".[].id"])
+    return len(out.split())
+
+
+def post_review(directory):
+    comments_path = os.path.join(directory, "comments.md")
+    threads_path = os.path.join(directory, "threads.md")
+    with open(comments_path, encoding="utf-8") as comments_file:
+        src = comments_file.read()
+    target = find_target(src)
+    if not target:
+        sys.exit(f"`target:` must be {TARGET_FORM}")
+    commit = front_matter_commit(src)
+    head = current_head(target)
+    if head != commit:
+        print(f"the head moved: comments.md is at {commit}, the head is {head}; nothing posted")
+        sys.exit(HEAD_MOVED)
+    comments = payload(comments_path, allow_empty=True)["comments"]
+    plan = thread_actions(threads_path) if os.path.isfile(threads_path) else []
+    if not comments and not plan:
+        sys.exit("no staged comments and no thread choices; nothing to post")
+
+    if target.gitlab:
+        if comments:
+            append("-", comments_path)
+        if plan:
+            act_on_threads("-", threads_path, os.path.join(directory, "threads.jsonl"))
+        print(gl.mr_url(target))
+        return
+
+    host, repo, number = target.groups()
+    pending = own_pending_review(target)
+    if pending:
+        review_id, node_id, review_commit, url = pending
+        if review_commit != commit:
+            print(f"warning: the pending review is on {review_commit}, not {commit}", file=sys.stderr)
+        before = review_comment_count(target, review_id)
+        if comments:
+            append(node_id, comments_path)
+        print(f"added to your existing pending review: {url}")
+    else:
+        # Without an event the review stays PENDING.
+        body = {"commit_id": commit, "comments": comments}
+        created = json.loads(gh_api(host, ["-X", "POST", f"repos/{repo}/pulls/{number}/reviews", "--input", "-"], body))
+        review_id, node_id, url, before = created["id"], created["node_id"], created["html_url"], 0
+        if created["state"] != "PENDING":
+            sys.exit(f"the review is {created['state']}, not PENDING; check {url}")
+        print(f"created a pending review: {url}")
+    found = review_comment_count(target, review_id)
+    if found != before + len(comments):
+        sys.exit(f"the review has {found} comments, expected {before + len(comments)}; check {url}")
+    print(f"{found} comments in the review ({len(comments)} staged)")
+    if plan:
+        act_on_threads(node_id, threads_path, os.path.join(directory, "threads.jsonl"))
+
+
 def comment_cut(section):
     """Where a comment's own text starts: after its generated blocks and marker lines."""
     ends = [m.end() for pattern in (CONTEXT, CITE, POSTED, STAGED) for m in pattern.finditer(section)]
@@ -892,6 +986,8 @@ def main():
         add_code(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 5 and sys.argv[1] == "--threads":
         act_on_threads(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--post":
+        post_review(sys.argv[2])
     elif len(sys.argv) == 4 and sys.argv[1] == "--post-one":
         post_one(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] in ("--stage", "--unstage"):
