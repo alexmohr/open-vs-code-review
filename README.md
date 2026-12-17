@@ -123,7 +123,7 @@ Then ask the agent to review a PR ("review PR 123"). When the review is ready, i
 
 Or start in VS Code: "Review: Open a PR..." lists the open PRs of the window's
 repository and takes the URL of any other. It opens the diff and threads for your own comments;
-"Review with Agent" then has an opencode session review it (with `review.agent` set to `listener`,
+"Review with Agent" then has an opencode session review it (when the review's agent is not opencode,
 it copies the request for you to paste into your agent).
 
 ## Keyboard shortcuts
@@ -152,7 +152,7 @@ is Option, and the buttons show the macOS glyphs; elsewhere they spell out the k
 |---|---|---|
 | `review.root` | `/tmp/review` | Where the skill keeps reviews. |
 | `review.worktreeRoot` | empty | Where temporary checkouts go and clones are looked for; empty: next to the clone. |
-| `review.agent` | `opencode` | `listener` only records questions for `review_app.py --wait`. |
+| `review.agent` | `opencode` | For reviews that record no agent: `review_app.py` records Devin, opencode or Claude Code per review, so they can run side by side. `listener` only records questions for `review_app.py --wait`. |
 | `review.openTerminal` | `false` | Open the agent session in a terminal when a review opens. |
 | `review.terminal` | `terminal` | `kitty`, `iterm` or `terminal` (Terminal.app; `x-terminal-emulator` on Linux). |
 | `review.script` | empty | A `review_app.py` to run instead of the bundled one. |
