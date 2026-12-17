@@ -35,6 +35,7 @@
             "listener"
           ],
           "default": "opencode",
+          "description": "The agent of a review that does not record its own: review_app.py records Devin, opencode or Claude Code in .review-agent.json, and that wins.",
           "enumDescriptions": [
             "Send each question to the opencode session that runs the review.",
             "Send each question to the Devin session (started with --process-model=daemon) that runs in the review's directory.",

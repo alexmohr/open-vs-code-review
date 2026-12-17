@@ -317,7 +317,7 @@ export class Review implements vscode.Disposable {
 
   private async attach(force: boolean): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
-    if (!force && (config.get<string>("agent") !== "opencode" || !config.get<boolean>("openTerminal"))) return;
+    if (!force && (this.agent() !== "opencode" || !config.get<boolean>("openTerminal"))) return;
     const session = force ? await this.session(!this.sessionId()) : this.sessionId() || await this.session();
     if (!session) {
       log("terminal: no opencode session known for this review");
@@ -1812,7 +1812,7 @@ export class Review implements vscode.Disposable {
     const text = `Use the review skill to review ${targetText(this.target)}. Use ${this.backend.dir} as its review `
       + `directory; it was opened from VS Code and may already hold pr.json, pr.diff and comments.md. Keep every `
       + `section already in comments.md as it is, with its markers, and give yours the next unused numbers.`;
-    if (config.get<string>("agent") !== "opencode") {
+    if (this.agent() !== "opencode") {
       await vscode.env.clipboard.writeText(text);
       void vscode.window.showInformationMessage("Review: the request is on the clipboard; paste it into your agent.");
       return;
@@ -1995,8 +1995,9 @@ export class Review implements vscode.Disposable {
   // with --wait --once, so chat.jsonl stays the one record and the page sees the same thing.
   private async nudge(): Promise<void> {
     const config = vscode.workspace.getConfiguration("review");
-    if (config.get<string>("agent") === "devin" && !this.chat.listening) return this.nudgeDevin();
-    if (config.get<string>("agent") !== "opencode" || this.chat.listening) return;
+    const agent = this.agent();
+    if (agent === "devin" && !this.chat.listening) return this.nudgeDevin();
+    if (agent !== "opencode" || this.chat.listening) return;
     const session = await this.session() || (this.own || this.unreviewed ? await this.newSession() : undefined);
     if (!session) {
       void vscode.window.showWarningMessage("Review: no opencode session chosen; the question waits for a listener.");
@@ -2089,15 +2090,26 @@ export class Review implements vscode.Disposable {
     return named[0]?.id;
   }
 
-  // review_app.py records the opencode session that started the page, so the extension
-  // connects to the agent without asking.
-  recordedSession(): string | undefined {
+  // review_app.py records the agent that started the page, and its opencode session, so the
+  // extension connects to the agent without asking. Devin, Claude Code and opencode may each run
+  // reviews at the same time, so the setting only covers reviews that record no agent.
+  private recordedAgent(): { agent?: string; opencode?: string } {
     try {
       const data = JSON.parse(fs.readFileSync(path.join(this.backend.dir, ".review-agent.json"), "utf-8"));
-      return typeof data.opencode === "string" && data.opencode ? data.opencode : undefined;
+      const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+      const opencode = text(data.opencode);
+      return { agent: text(data.agent) || (opencode && "opencode"), opencode };
     } catch {
-      return undefined;
+      return {};
     }
+  }
+
+  agent(): string {
+    return this.recordedAgent().agent || vscode.workspace.getConfiguration("review").get<string>("agent") || "opencode";
+  }
+
+  recordedSession(): string | undefined {
+    return this.recordedAgent().opencode;
   }
 
   sessionId(): string | undefined {
