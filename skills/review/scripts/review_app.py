@@ -19,9 +19,9 @@ Nothing else goes to GitHub; posting stays with the review. A GitLab merge reque
 `glab`; its viewed flags stay on this machine.
 
 It opens the review in VS Code through the Open VS Code Review extension
-(alexmohr.open-vs-code-review), which also bundles these scripts. It records the opencode session
-it runs in (OPENCODE_SESSION_ID) in .review-agent.json, so the editor sends that session its
-questions. It serves no page, only the extension's API.
+(alexmohr.open-vs-code-review), which also bundles these scripts. It records the agent it runs
+in (Devin, the opencode session in OPENCODE_SESSION_ID, or Claude Code) in .review-agent.json, so
+the editor sends that session its questions. It serves no page, only the extension's API.
 
 One server per review directory: starting it again while it runs only opens the review, unless it
 runs older scripts, which it replaces. The extension pings it, and it exits 10 minutes after the
@@ -896,10 +896,22 @@ AGENT = ".review-agent.json"
 
 
 def remember_agent(directory):
-    """The opencode session running the review, so the editor sends its questions there."""
+    """The agent running the review, so the editor sends its questions there.
+
+    Devin goes first: it is often started from a Claude Code or opencode shell and inherits their
+    variables, while DEVIN_TRACEPARENT is only set for Devin's own tools. Claude Code cannot be
+    prompted from outside, so its questions wait for a listener.
+    """
     session = os.environ.get("OPENCODE_SESSION_ID", "")
-    if re.fullmatch(r"ses_[A-Za-z0-9]+", session):
-        write(os.path.join(directory, AGENT), json.dumps({"opencode": session}))
+    if os.environ.get("DEVIN_TRACEPARENT"):
+        record, session = {"agent": "devin"}, ""
+    elif re.fullmatch(r"ses_[A-Za-z0-9]+", session):
+        record = {"agent": "opencode", "opencode": session}
+    elif os.environ.get("CLAUDECODE"):
+        record, session = {"agent": "claude"}, ""
+    else:
+        return ""
+    write(os.path.join(directory, AGENT), json.dumps(record))
     return session
 
 
